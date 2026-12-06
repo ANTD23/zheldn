@@ -182,6 +182,8 @@ select.in{appearance:auto}
 .plan{font-size:14px;padding:7px 10px;border-radius:10px;background:var(--surface2)}
 .plan.up{background:var(--good-soft);color:var(--good)}
 .plan.down{background:var(--bad-soft);color:var(--bad)}
+.set-reserve{display:flex;justify-content:flex-end;padding:2px 2px 4px}
+.set-reserve .bell{min-height:44px}
 .last{font-size:14px;color:var(--muted)}
 .last b{color:var(--fg);font-weight:500}
 .sets-h{display:grid;grid-template-columns:26px minmax(0,1.2fr) minmax(0,1fr) 48px;gap:6px;font-size:12px;color:var(--muted);padding:0 2px}
@@ -292,7 +294,6 @@ img{max-width:100%}
 /*PURE*/
 const r2=x=>Math.round(x*100)/100;
 function e1rm(w,r){ if(!(w>0)||!(r>0)) return 0; if(r===1) return w; const ep=w*(1+r/30); const br=r<37? w*36/(37-r):ep; return (ep+br)/2; }
-function wFor(orm,r){ if(r<=1) return orm; const ep=orm/(1+r/30), br=orm*(37-r)/36; return (ep+br)/2; }
 const PS=new Map();
 function plateSums(plates,div){
   const merged=[];
@@ -311,13 +312,63 @@ function parseList(s){ return [...new Set(String(s||'').replace(/(\d),(\d)/g,'$1
 function floorW(list,w){ if(w==null||isNaN(w)) return null; if(!list.length) return w; let b=list[0]; for(const v of list){ if(v<=w+1e-9) b=v; else break; } return b; }
 function upW(list,w){ for(const v of list) if(v>w+1e-9) return v; return list.length?list[list.length-1]:w; }
 function downW(list,w){ let b=list.length?list[0]:w; for(const v of list){ if(v<w-1e-9) b=v; else break; } return b; }
-/* Double progression: returns {W,kind,reps} from last working sets */
-function progress(list,ws,st,load,unload){
-  const nW=st.workSets;
-  const lw=Math.max(...ws.map(x=>x.w)); const top=ws.filter(x=>Math.abs(x.w-lw)<1e-9); const minR=Math.min(...top.map(x=>x.r));
-  if(top.length>=nW && minR>=st.repMax){ const orm=e1rm(load(lw),minR); let W=floorW(list,unload(wFor(orm,st.repMin))); if(W<=lw+1e-9) W=upW(list,lw); return {W,kind:'up',lw,reps:Array(nW).fill(st.repMin),orm}; }
-  if(minR<st.repMin){ return {W:downW(list,lw),kind:'down',lw,reps:Array(nW).fill(st.repMin)}; }
-  return {W:floorW(list,lw),kind:'keep',lw,reps:Array.from({length:nW},(_,i)=>top[i]?top[i].r:minR)};
+const WORK_REP_LIMIT=10;
+const sameWeight=(a,b)=>a!=null&&b!=null&&Math.abs(a-b)<1e-9;
+const workReps=r=>Math.min(WORK_REP_LIMIT,Math.max(0,r||0));
+const workSets=e=>e.sets.filter(x=>x.k==='w');
+const atMostWeight=(list,w)=>list[0]>w+1e-9?w:floorW(list,w);
+function consistentWeight(sets, count, qualifies){
+  if(sets.length<count) return null;
+  const first=sets[0].w;
+  return sets.slice(0,count).every(s=>sameWeight(s.w,first)&&qualifies(s))?first:null;
+}
+function progress(list, history, st, bodyMass){
+  const [latest,previous]=history;
+  const n=st.workSets;
+  const sets=workSets(latest).slice(0,n);
+  const base=sets[0].w;
+  const target=Array(n).fill(st.repMin);
+  const keep=(W,kind='keep')=>({
+    W, kind,
+    reps:Array.from({length:n},(_,i)=>sameWeight(sets[i]?.w,W)?Math.max(st.repMin,Math.min(st.repMax,sets[i].r)):st.repMin),
+  });
+  const failed=sets.filter(s=>s.r<st.repMin).map(s=>s.w);
+  if(failed.length){
+    const failedWeight=Math.min(...failed);
+    const proven=history.slice(1)
+      .map(e=>consistentWeight(workSets(e),n,s=>s.r>=st.repMin))
+      .find(w=>w!=null&&w<failedWeight-1e-9);
+    const lower=proven??(list[0]<failedWeight-1e-9?downW(list,failedWeight):null);
+    const W=lower==null?failedWeight:atMostWeight(list,lower);
+    return {W,kind:lower==null?'noLower':'down',reps:target};
+  }
+
+  const trial=latest.trial;
+  if(trial&&sameWeight(base,trial.weight)){
+    const W=atMostWeight(list,trial.base);
+    const available=list.some(w=>sameWeight(w,trial.weight));
+    const completed=sets.length===n&&sets.slice(1).every(s=>sameWeight(s.w,trial.base));
+    if(available&&completed&&sets[0].reserve===true) return {W:trial.weight,kind:'up',reps:target};
+    const plan=keep(W);
+    if(available&&list.some(w=>sameWeight(w,W))&&trial.weight>W) return {...plan,kind:'trial',trial:{base:W,weight:trial.weight}};
+    return plan;
+  }
+
+  if(sets.some(s=>!sameWeight(s.w,base))) return keep(atMostWeight(list,Math.min(...sets.map(s=>s.w))));
+  const W=atMostWeight(list,base);
+  if(list.length&&!list.some(w=>sameWeight(w,W))) return keep(W,'unavailable');
+  const ready=s=>s.r>=st.repMax&&s.reserve===true;
+  if(!sameWeight(W,base)||consistentWeight(sets,n,ready)==null){
+    const atTop=consistentWeight(sets,n,s=>s.r>=st.repMax)!=null;
+    return keep(W,atTop&&sameWeight(W,base)?'reserve':'keep');
+  }
+  if(!previous||!sameWeight(consistentWeight(workSets(previous),n,ready),base)) return keep(W,'wait');
+
+  const next=list.find(w=>w>W+1e-9);
+  if(next==null) return keep(W,'max');
+  const effectiveWeight=W+bodyMass;
+  if(effectiveWeight>0&&next-W<=effectiveWeight*.05+1e-9) return {W:next,kind:'up',reps:target};
+  return {...keep(W,'trial'),trial:{base:W,weight:next}};
 }
 /*END PURE*/
 
@@ -378,6 +429,8 @@ function freshState(){
     nextTpl:'t_a',body:[],hint:true,mito:defMito()};
 }
 function migrate(s){ if(!s.mito||!Array.isArray(s.mito.profiles)||!s.mito.profiles.length) s.mito=defMito(); s.mito.profiles=s.mito.profiles.map(p=>{ if(p.v===2){ const d=defProfile('',p.age||40); for(const k in d) if(p[k]==null) p[k]=d[k]; return p; } return Object.assign(defProfile(p.name||'Профиль',p.age||40),{id:p.id,hrMax:p.hrMax||null}); }); if(!s.mito.profiles.some(p=>p.id===s.mito.active)) s.mito.active=s.mito.profiles[0].id; s.settings=Object.assign(clone(DEF_SETTINGS),s.settings||{}); s.settings.cardio=Object.assign(clone(DEF_SETTINGS.cardio),s.settings.cardio||{}); s.gyms=s.gyms||[]; s.exercises=s.exercises||[]; s.templates=s.templates||[]; s.body=s.body||[];
+  s.settings.repMax=Math.max(2,workReps(+s.settings.repMax||DEF_SETTINGS.repMax));
+  s.settings.repMin=Math.max(1,Math.min(s.settings.repMax-1,+s.settings.repMin||DEF_SETTINGS.repMin));
   s.gyms.forEach(g=>{ if(!Array.isArray(g.machines)) g.machines=g.id==='g_ddx'&&(s.v||1)<2?ddxMachines():[]; if(g.kb==null) g.kb=g.id==='g_ddx'?'8, 12, 16, 20, 24, 28, 32':''; g.machines.forEach(m=>{ if(!m.id) m.id='m'+uid(); }); });
   if((s.v||1)<2){ const seed=seedExercises(); seed.forEach(x=>{ const e=s.exercises.find(y=>y.id===x.id); if(e){ if(e.machine==null&&x.machine) e.machine=x.machine; } else if(['kettlebell'].includes(x.equip)||x.id==='x_smithsq') s.exercises.push(x); }); s.v=2; }
   s.exercises.forEach(e=>{ if(e.machine==null) e.machine=''; if(e.pre){ const ts=[s.templates.find(t=>t.id===s.nextTpl),...s.templates].filter(Boolean); const t=ts.find(t=>t.items.some(i=>i.exId===e.id)); if(t){ const it=t.items.find(i=>i.exId===e.id); if(!it.pre) it.pre=e.pre; } delete e.pre; } });
@@ -434,36 +487,68 @@ const setTon=(e,x)=> loadW(e,x.w)*x.r*((e.equip==='dumbbell'&&e.two!==false)?2:1
 const entryTon=(e,workOnly)=>e.sets.filter(x=>!workOnly||x.k==='w').reduce((t,x)=>t+setTon(e,x),0);
 const sessTon=(s,workOnly)=>s.entries.reduce((t,e)=>t+entryTon(e,workOnly),0);
 function entryE1(e){ let b=0; e.sets.forEach(x=>{ if(x.k==='w'&&x.r>0&&x.r<=12) b=Math.max(b,e1rm(loadW(e,x.w),x.r)); }); return b; }
-function lastEntry(exId){ const f=fin(); for(let i=f.length-1;i>=0;i--){ const e=f[i].entries.find(e=>e.exId===exId&&e.sets.some(x=>x.k==='w')); if(e) return {e,s:f[i]}; } return null; }
+function progressHistory(exId){
+  return fin().reverse().flatMap(s=>{
+    const e=s.entries.find(e=>e.exId===exId&&e.sets.some(x=>x.k==='w'));
+    return e?[{e,s}]:[];
+  });
+}
 function exHistory(exId,list){ return (list||fin()).map(s=>{ const e=s.entries.find(x=>x.exId===exId); if(!e) return null; const ws=e.sets.filter(x=>x.k==='w'); if(!ws.length) return null;
   const top=ws.reduce((a,b)=>b.w>a.w||(b.w===a.w&&b.r>a.r)?b:a); return {s,e,e1:entryE1(e),topW:top.w,topR:top.r,ton:entryTon(e)}; }).filter(Boolean); }
 
 function buildEntry(ex,gym,pre){
-  const st=S.settings, list=options(ex,gym), L=lastEntry(ex.id), nW=st.workSets;
-  let W=null,kind='new',note='',last='',reps=Array(nW).fill(st.repMin);
+  const st=S.settings, list=options(ex,gym), history=progressHistory(ex.id), L=history[0], nW=st.workSets;
+  let W=null,kind='new',note='',last='',trial,reps=Array(nW).fill(st.repMin);
   if(L){
-    const ws=L.e.sets.filter(x=>x.k==='w');
+    const ws=workSets(L.e);
     last=ws.map(x=>fmt(x.w)+'×'+x.r).join(', ')+' · '+dfmt(L.s.start);
-    const bwv=L.e.bw||bwNow()||0, isBW=ex.equip==='bodyweight';
-    const p=progress(list,ws,st,w=>isBW?bwv+w:w,w=>isBW?w-bwv:w);
-    W=p.W; kind=p.kind; reps=p.reps;
-    if(kind==='up') note=`${nW}×${st.repMax} выполнено. Новый вес на ${st.repMin} повторений: +${fmt(W-p.lw)} кг`;
-    else if(kind==='down') note=`Было меньше ${st.repMin} повторений. Вес снижен на шаг: −${fmt(p.lw-W)} кг`;
-    else note=`Тот же вес, добавляйте повторения. Цель ${nW}×${st.repMax}`;
+    const bodyMass=ex.equip==='bodyweight'?(L.e.bw||bwNow()||0):0;
+    const p=progress(list,history.map(h=>h.e),st,bodyMass);
+    ({W,kind,reps,trial}=p);
+    const goal=`${nW}×${st.repMax}`;
+    if(kind==='up') note=`Новый рабочий вес ${fmt(W)} кг. Цель — ${nW}×${st.repMin}.`;
+    else if(kind==='down') note=`В прошлый раз было меньше ${st.repMin} повторений. Сегодня — ${fmt(W)} кг.`;
+    else if(kind==='noLower') note=`В прошлый раз было меньше ${st.repMin} повторений. Если можете, укажите более лёгкий вес вручную.`;
+    else if(kind==='wait') note=`Одна из двух тренировок с ${goal} и запасом подтверждена. Повторите тот же вес.`;
+    else if(kind==='reserve') note=`Цель ${goal} достигнута. Для прибавки нужен запас в 2 повтора в каждом рабочем подходе.`;
+    else if(kind==='unavailable') note=`Вес ${fmt(W)} кг недоступен в этом зале. Укажите рабочий вес вручную.`;
+    else if(kind==='trial') note=`Следующий вес ${fmt(trial.weight)} кг. Его можно попробовать в первом рабочем подходе.`;
+    else if(kind==='max') note=`Вес ${fmt(W)} кг — максимальный доступный в этом зале.`;
+    else note=`Цель на этом весе — ${goal}. Добавляйте повторы по мере готовности.`;
   } else if(ex.start!=null){ W=floorW(list,ex.start); note=`Стартовый вес. Цель — ${st.repMin} повторений и выше`; }
   else if(ex.equip==='bodyweight'){ W=0; note='Нет истории. Вес — добавочный, 0 = без отягощения'; }
   else note=`Нет истории. Введите вес, с которым сделаете ${st.repMin} повторений`;
-  if(pre&&pre.w!=null){ const calc=W; W=list.some(v=>Math.abs(v-pre.w)<1e-9)?pre.w:floorW(list,pre.w); kind='pre';
-    note=`Вес задан заранее: ${fmt(W)} кг`+(calc!=null&&Math.abs(calc-W)>1e-9?` (по прогрессии было бы ${fmt(calc)} кг)`:''); if(pre.r) reps=Array(nW).fill(pre.r); }
+  if(pre&&pre.w!=null){ const calc=W; W=floorW(list,pre.w); kind='pre'; trial=undefined;
+    note=`Вес задан заранее: ${fmt(W)} кг`+(calc!=null&&!sameWeight(calc,W)?` (по прогрессии было бы ${fmt(calc)} кг)`:''); if(pre.r) reps=Array(nW).fill(workReps(pre.r)); }
   const sets=[];
   if(ex.warm!==false) st.warm.forEach(wu=>sets.push({k:'r',w:W!=null?floorW(list,W*wu.p/100):null,r:wu.r,done:false}));
   for(let i=0;i<nW;i++) sets.push({k:'w',w:W,r:reps[i]??st.repMin,done:false});
-  return {id:uid(),exId:ex.id,name:ex.name,equip:ex.equip,group:ex.group,two:ex.two,bar:ex.bar,machine:ex.machine,step:ex.step,bw:ex.equip==='bodyweight'?bwNow():null,plan:{kind,note,last},sets,note:'',col:false};
+  return {id:uid(),exId:ex.id,name:ex.name,equip:ex.equip,group:ex.group,two:ex.two,bar:ex.bar,machine:ex.machine,step:ex.step,bw:ex.equip==='bodyweight'?bwNow():null,plan:{kind,note,last,trial},sets,note:'',col:false};
 }
-function propagate(e,si){
+function setWeight(s,w){ if(s.w!==w) delete s.reserve; s.w=w; }
+function setReps(s,r){
+  const value=s.k==='w'?workReps(r):r;
+  if(s.r!==value) delete s.reserve;
+  s.r=value;
+}
+function reserveEligible(e,s){
+  if(s.k!=='w'||!s.done) return false;
+  const trial=e.plan.trial;
+  return s.r>=S.settings.repMax||
+    (trial?.active&&s===workSets(e)[0]&&sameWeight(s.w,trial.weight)&&s.r>=S.settings.repMin);
+}
+function canToggleTrial(e,gym){
+  const trial=e.plan.trial, sets=workSets(e);
+  if(!trial||!sets.length||sets.some(s=>s.done)) return false;
+  if(trial.active) return true;
+  const available=options(exOf(e),gym);
+  return sets.every(s=>sameWeight(s.w,trial.base))&&
+    [trial.base,trial.weight].every(w=>available.some(v=>sameWeight(v,w)));
+}
+function propagate(e,si,copyWork=true){
   const ex=exOf(e), gym=gymOf(ACT.gymId), list=options(ex,gym), s=e.sets[si];
   if(s.k!=='w') return; const firstW=e.sets.findIndex(x=>x.k==='w'); if(si!==firstW) return;
-  e.sets.forEach((x,i)=>{ if(x.done||i===si) return; if(x.k==='w') x.w=s.w; });
+  if(copyWork&&!e.plan.trial?.active) e.sets.forEach((x,i)=>{ if(x.done||i===si) return; if(x.k==='w') setWeight(x,s.w); });
   let wi=0; e.sets.forEach(x=>{ if(x.k!=='r') return; const wu=S.settings.warm[wi++]; if(x.done||!wu||s.w==null) return; x.w=floorW(list,s.w*wu.p/100); });
 }
 
@@ -1039,17 +1124,22 @@ function viewWorkout(){
 }
 function entryCard(e,ei,gym){
   const ex=exOf(e), done=e.sets.filter(s=>s.done).length, all=e.sets.length, isFin=all&&done===all;
+  const trial=e.plan.trial, ws=workSets(e);
+  const canChangeTrial=canToggleTrial(e,gym);
   let wi=0, ri=0;
   const rows=e.sets.map((s,si)=>{ const lab=s.k==='r'?'Р'+(++ri):String(++wi);
     return `<div data-si="${si}"><div class="set ${s.k} ${s.done?'done':''}"><button class="set-l" data-a="setMenu" aria-label="Подход ${lab}: удалить или изменить">${lab}</button>
     <div class="stp"><button data-a="wDn" aria-label="Меньше вес">−</button><input id="w-${e.id}-${si}" data-f="w" inputmode="decimal" value="${s.w==null?'':fmt(s.w)}" placeholder="—" aria-label="Вес, кг"><button data-a="wUp" aria-label="Больше вес">+</button></div>
-    <div class="stp"><button data-a="rDn" aria-label="Меньше повторений">−</button><input id="r-${e.id}-${si}" data-f="r" inputmode="numeric" value="${s.r??''}" aria-label="Повторения"><button data-a="rUp" aria-label="Больше повторений">+</button></div>
+    <div class="stp"><button data-a="rDn" aria-label="Меньше повторений">−</button><input id="r-${e.id}-${si}" data-f="r" inputmode="numeric" value="${s.r??''}" aria-label="Повторения"><button data-a="rUp" aria-label="Больше повторений" ${s.k==='w'&&s.r>=WORK_REP_LIMIT?'disabled':''}>+</button></div>
     <button class="chk" data-a="done" aria-pressed="${s.done}" aria-label="Подход выполнен">${IC.check}</button></div>
+    ${reserveEligible(e,s)?`<div class="set-reserve"><button class="bell ${s.reserve?'on':''}" data-a="reserve" aria-pressed="${!!s.reserve}" aria-label="Запас 2 повтора или больше, подход ${lab}">Запас 2+ повтора</button></div>`:''}
     ${s.w!=null?`<button class="pl-line" data-a="plates">${platesLine(ex,gym,s.w)}</button>`:''}</div>`; }).join('');
   const kindCls=e.plan.kind==='up'?'up':e.plan.kind==='down'?'down':'';
+  const note=trial?.active?`Проба в первом рабочем подходе. ${ws.length>1?`Остальные подходы — ${fmt(trial.base)} кг.`:''}`:e.plan.note;
   return `<article class="card ex ${isFin?'fin':''}" data-ei="${ei}">
   <div class="ex-h"><button class="ex-t" data-a="toggleEx" aria-expanded="${!e.col}"><span class="ex-n">${esc(e.name)}</span><span class="ex-m">${done} из ${all} ${plural(all,'подхода','подходов','подходов')} · ${EQUIP[e.equip]||''}${isFin?' · '+ton(entryTon({...e,sets:e.sets.filter(x=>x.done)})):''}</span></button><button class="ib" data-a="exMenu" aria-label="Действия с упражнением">${IC.dots}</button></div>
-  ${e.col?'':`${e.plan.note?`<div class="plan ${kindCls}">${esc(e.plan.note)}</div>`:''}
+  ${e.col?'':`${note?`<div class="plan ${kindCls}">${esc(note)}</div>`:''}
+  ${canChangeTrial?`<button class="btn sm outline" data-a="toggleTrial">${trial.active?'Отменить пробу':`Попробовать ${fmt(trial.weight)} кг в первом подходе`}</button>`:''}
   ${e.plan.last?`<div class="last">Прошлый раз: <b>${esc(e.plan.last)}</b></div>`:''}${(exOf(e).excl||[]).length?`<div class="last">Без блинов: ${exOf(e).excl.map(w=>fmt(+w)).join(', ')} кг</div>`:''}
   ${e.note?`<div class="exnote">${esc(e.note)}</div>`:''}
   <div class="sets-h"><span></span><span>Вес, кг</span><span>Повторы</span><span></span></div>${rows}
@@ -1256,7 +1346,7 @@ function preSheet(){ const st=SHEET, {t,it}=preItem(), ex=it&&exById(it.exId), g
   const calc=buildEntry(ex,gym,null); const pre=it.pre;
   const cw=(calc.sets.find(x=>x.k==='w')||{}).w;
   if(st.w===undefined) st.w=pre&&pre.w!=null?pre.w:(cw!=null?cw:null);
-  if(st.r===undefined) st.r=pre&&pre.r?pre.r:null;
+  if(st.r===undefined) st.r=pre&&pre.r?workReps(pre.r):null;
   const w=st.w;
   $('#sheet').innerHTML=`<div class="grab"></div><div class="sheet-h"><h2>${esc(ex.name)}</h2><button class="ib" data-a="closeSheet" aria-label="Закрыть">${IC.x}</button></div>
   <p class="muted">Шаблон «${esc(t.name)}», зал «${esc(gym.name)}». ${cw!=null?`По прогрессии: <b style="color:var(--fg)">${fmt(cw)} кг</b>.`:'Истории пока нет.'}</p>
@@ -1264,7 +1354,7 @@ function preSheet(){ const st=SHEET, {t,it}=preItem(), ex=it&&exById(it.exId), g
   <div class="stp" style="height:58px;grid-template-columns:58px 1fr 58px"><button data-a="preStep" data-d="-1" aria-label="Меньше">−</button><input id="preW" data-f="preW" inputmode="decimal" value="${w==null?'':fmt(w)}" placeholder="—" style="font-size:30px" aria-label="Рабочий вес"><button data-a="preStep" data-d="1" aria-label="Больше">+</button></div>
   ${w!=null?`<div class="pl-line" style="padding-left:0">${platesLine(ex,gym,w)}</div>`:''}
   <div class="lbl">Цель по повторениям</div>
-  <div class="stp" style="height:48px;grid-template-columns:48px 1fr 48px"><button data-a="preR" data-d="-1" aria-label="Меньше">−</button><input readonly value="${st.r||'по прогрессии'}" style="font-size:${st.r?22:16}px" aria-label="Повторения"><button data-a="preR" data-d="1" aria-label="Больше">+</button></div>
+  <div class="stp" style="height:48px;grid-template-columns:48px 1fr 48px"><button data-a="preR" data-d="-1" aria-label="Меньше">−</button><input readonly value="${st.r||'по прогрессии'}" style="font-size:${st.r?22:16}px" aria-label="Повторения"><button data-a="preR" data-d="1" aria-label="Больше" ${st.r>=WORK_REP_LIMIT?'disabled':''}>+</button></div>
   <p class="muted" style="font-size:13px">Разминка рассчитается от этого веса. Вес действует только в этом шаблоне. После тренировки по нему он сбросится, дальше снова считает прогрессия.</p>
   <div class="btns"><button class="btn" data-a="preClear" ${pre?'':'disabled'}>Сбросить</button><button class="btn primary" data-a="preSave">Сохранить</button></div>`;
   $('#sheet-wrap').hidden=false; }
@@ -1292,10 +1382,10 @@ function viewSettings(){ const st=S.settings;
   <section class="card"><div class="lbl">Отдых по умолчанию</div>
   ${stepRow('restWarm','Между разминочными',15,0,600,true)}${stepRow('restAfterWarm','После разминки',15,0,900,true)}${stepRow('restWork','Между рабочими',15,0,900,true)}${stepRow('restNext','Перед следующим упражнением',15,0,900,true)}
   <p class="muted" style="font-size:13px">«нет» — таймер не запускается, только смена блинов.</p></section>
-  <section class="card"><div class="lbl">Схема и прогрессия</div>${stepRow('workSets','Рабочих подходов',1,1,6)}${stepRow('repMin','Нижняя граница повторений',1,1,20)}${stepRow('repMax','Верхняя граница повторений',1,2,30)}
+  <section class="card"><div class="lbl">Схема и прогрессия</div>${stepRow('workSets','Рабочих подходов',1,1,6)}${stepRow('repMin','Нижняя граница повторений',1,1,st.repMax-1)}${stepRow('repMax','Верхняя граница повторений',1,st.repMin+1,WORK_REP_LIMIT)}
   <div class="lbl" style="margin-top:6px">Разминочные подходы</div>${st.warm.map((w,i)=>`<div class="mini-row"><span>Подход ${i+1}</span><label class="field"><input class="in" id="wp${i}" data-f="warm" data-i="${i}" data-k="p" inputmode="numeric" value="${w.p}" aria-label="Процент от рабочего"></label><label class="field"><input class="in" id="wr${i}" data-f="warm" data-i="${i}" data-k="r" inputmode="numeric" value="${w.r}" aria-label="Повторения"></label><button class="ib" data-a="warmDel" data-i="${i}" aria-label="Удалить">${IC.x}</button></div>`).join('')}
   <div class="mini-row" style="font-size:12px;color:var(--muted)"><span></span><span>% от рабочего</span><span>повторы</span><span></span></div><button class="btn sm outline" data-a="warmAdd">${IC.plus} Разминочный подход</button>
-  <p class="muted" style="font-size:13px">Когда все рабочие подходы сделаны на ${st.repMax} повторений, новый вес считается от одноповторного максимума на ${st.repMin} повторений и округляется вниз до веса, который можно собрать. Если сделано меньше ${st.repMin}, вес снижается на один шаг.</p></section>
+  <p class="muted" style="font-size:13px">После двух тренировок на одном весе по ${st.workSets}×${st.repMax} с запасом 2+ повторов дневник предложит ближайшую прибавку до 5%. При большем шаге новый вес можно попробовать в первом рабочем подходе.</p></section>
   <section class="card"><div class="lbl">Пульсометр</div>
   <div class="row"><div class="grow">${HR.state==='on'?'Подключён: '+esc(S.settings.hrName||'датчик'):S.settings.hrName?'Последний датчик: '+esc(S.settings.hrName):'Датчик не подключён'}</div>${HR.state==='on'?'<button class="btn sm" data-a="hrOff">Отключить</button>':'<button class="btn sm primary" data-a="hrConnect">Подключить</button>'}</div>
   <label class="field"><span>Максимальный пульс, уд/мин</span><input class="in" id="sHrMax" data-f="sHrMax" inputmode="numeric" value="${st.hrMax||''}" placeholder="например, 170"></label>
@@ -1314,7 +1404,12 @@ function viewBackup(){ const f=fin();
 }
 function viewHelp(){ return {head:hdr('Как пользоваться',{back:true}),body:`<section class="card"><h3>Иконка на рабочем столе</h3><p>Откройте адрес приложения в Chrome, нажмите ⋮ и выберите «Установить приложение» или «Добавить на главный экран». После первого открытия оно работает и без интернета.</p></section>
   <section class="card"><h3>Экран и таймер</h3><p>Во время тренировки приложение не даёт экрану погаснуть. В шапке видно состояние: «экран не гаснет». Если там написано другое, нажмите на надпись. Таймер считает от времени окончания, поэтому не сбивается, даже если вы переключились на другое приложение. Сигнал звучит только при открытом приложении.</p></section>
-  <section class="card"><h3>Как идёт прогрессия</h3><p>Отметьте подход галочкой — запустится отдых. Вес и повторы меняйте кнопками ± или впишите вручную. Плюс и минус переходят к следующему весу, который можно собрать из ваших блинов. Если изменить вес первого рабочего подхода, второй и разминка пересчитаются сами. Чтобы удалить подход, нажмите на его номер слева.</p><p>Вес можно задать заранее, отдельно для каждого шаблона: на главном экране нажмите на упражнение в карточке следующей тренировки или на название другого шаблона.</p><p>Когда оба рабочих подхода сделаны по ${S.settings.repMax}, на следующей тренировке программа даст новый вес на ${S.settings.repMin} повторений.</p></section>
+  <section class="card"><h3>Как идёт прогрессия</h3>
+  <p>Отметьте подход галочкой — запустится отдых. Если после ${S.settings.repMax} повторений вы могли сделать ещё два с той же техникой, нажмите «Запас 2+ повтора» под этим подходом.</p>
+  <p>Чтобы сменить вес или повторы, используйте кнопки ± или ввод с клавиатуры. В обычной серии смена веса первого рабочего подхода пересчитывает оставшиеся подходы и разминку. Нажмите на номер подхода, чтобы открыть его меню.</p>
+  <p>После двух тренировок подряд на одном весе по ${S.settings.workSets}×${S.settings.repMax} с таким запасом дневник предложит ближайший вес с прибавкой до 5% и цель ${S.settings.workSets}×${S.settings.repMin}.</p>
+  <p>Если шаг больше 5%, нажмите «Попробовать» на карточке упражнения. Новый вес появится только в первом подходе. Введите фактическое число повторений. Если получилось ${S.settings.repMin} или больше с запасом, отметьте его. При результате ниже ${S.settings.repMin} дневник предложит вернуться к весу, с которым получились все рабочие подходы.</p>
+  <p>Вес можно задать заранее для каждого шаблона. На главном экране нажмите на упражнение в карточке следующей тренировки.</p></section>
   <section class="card"><h3>Где хранятся данные</h3><p>Только в памяти телефона, никуда не отправляются. Если удалить приложение или очистить данные Chrome, записи пропадут, поэтому сохраняйте копию на Яндекс Диск: «Ещё → Резервная копия → Отправить на Яндекс Диск». Восстановить можно на любом телефоне.</p></section>`}; }
 const TABS={train:()=>ACT?viewWorkout():viewHome(),hist:viewHist,stats:viewStats,body:viewBody,more:viewMore};
 const VIEWS={mitoGuide:viewMitoGuide,mito:viewMito,mitoProf:viewMitoProf,mitoPlan:viewMitoPlan,cardio:viewCardio,session:viewSession,exStat:viewExStat,exList:viewExList,exEdit:viewExEdit,tplList:viewTplList,tplEdit:viewTplEdit,gymList:viewGymList,gymEdit:viewGymEdit,calc:viewCalc,settings:viewSettings,backup:viewBackup,help:viewHelp};
@@ -1363,7 +1458,18 @@ function startWorkout(tid){
 function finishWorkout(){
   const prev=fin();
   const s={id:ACT.id,start:ACT.start,end:Date.now(),gymId:ACT.gymId,gymName:gymOf(ACT.gymId).name,tplId:ACT.tplId,name:ACT.name,note:ACT.note,
-    entries:ACT.entries.map(e=>({exId:e.exId,name:e.name,equip:e.equip,group:e.group,two:e.two,bw:e.bw,note:e.note,sets:e.sets.filter(x=>x.done&&x.w!=null).map(x=>x.hr?{k:x.k,w:x.w,r:x.r,hr:x.hr}:{k:x.k,w:x.w,r:x.r})})).filter(e=>e.sets.length)};
+    entries:ACT.entries.map(e=>{
+      const first=workSets(e)[0], trial=e.plan.trial;
+      const saved={exId:e.exId,name:e.name,equip:e.equip,group:e.group,two:e.two,bw:e.bw,note:e.note,sets:[]};
+      if(trial?.active&&first?.done&&sameWeight(first.w,trial.weight)) saved.trial={base:trial.base,weight:trial.weight};
+      saved.sets=e.sets.filter(x=>x.done&&x.w!=null).map(x=>{
+        const set={k:x.k,w:x.w,r:x.r};
+        if(x.hr) set.hr=x.hr;
+        if(x.k==='w'&&x.reserve===true) set.reserve=true;
+        return set;
+      });
+      return saved;
+    }).filter(e=>e.sets.length)};
   { const hs=hrSummary(ACT.hr); if(hs) s.hr=hs; }
   { const w=ACT.warm; if(w&&w.start){ const st=wStats(w); s.warm={sec:Math.round(((w.end||Date.now())-w.start)/1000),lo:w.lo,hi:w.hi,avg:st?st.avg:null,max:st?st.max:null}; } }
   s.prs=[]; s.entries.forEach(e=>{ const h=exHistory(e.exId,prev); if(!h.length) return; const cur=entryE1(e), best=Math.max(...h.map(x=>x.e1)); if(cur>best+0.05) s.prs.push({t:'1ПМ',name:e.name,from:best,to:cur});
@@ -1375,7 +1481,7 @@ function finishWorkout(){
   ACT=null; saveActive(true); saveState(); wakeOff(); closeSheet();
   UI.tab='hist'; UI.view='session'; UI.id=s.id; UI.stack=[]; UI.fresh=s.id; render(); window.scrollTo(0,0);
 }
-function wStep(e,s,dir){ const list=options(exOf(e),gymOf(ACT.gymId)); if(s.w==null){ s.w=list.length?list[Math.min(list.length-1,Math.floor(list.length/6))]:20; } else s.w=dir>0?upW(list,s.w):downW(list,s.w); }
+function wStep(e,s,dir){ const list=options(exOf(e),gymOf(ACT.gymId)); if(s.w==null){ setWeight(s,list[Math.floor(list.length/6)]??20); } else setWeight(s,dir>0?upW(list,s.w):downW(list,s.w)); }
 const A={
   tab:el=>setTab(el.dataset.t), back:()=>back(), go:el=>go(el.dataset.v,el.dataset.id),
   closeSheet:()=>closeSheet(), confirmOk:()=>{ const cb=SHEET.cb; closeSheet(); cb&&cb(); },
@@ -1383,34 +1489,55 @@ const A={
   start:el=>startWorkout(el.dataset.id||null),
   wl:()=>wakeOn(),
   toggleEx:el=>{ const c=ctx(el); c.e.col=!c.e.col; saveActive(); render(); },
+  toggleTrial:el=>{
+    const {e}=ctx(el), gym=gymOf(ACT.gymId);
+    if(!canToggleTrial(e,gym)) return;
+    const trial=e.plan.trial, si=e.sets.findIndex(s=>s.k==='w'), first=e.sets[si];
+    if(trial.active){
+      trial.active=false;
+      setWeight(first,trial.base);
+      setReps(first,trial.baseReps);
+    } else {
+      trial.active=true;
+      trial.baseReps=first.r;
+      setWeight(first,trial.weight);
+      setReps(first,S.settings.repMin);
+    }
+    propagate(e,si,false); saveActive(); render();
+  },
   wUp:el=>{ const c=ctx(el); wStep(c.e,c.s,1); propagate(c.e,c.si); saveActive(); render(); },
   wDn:el=>{ const c=ctx(el); wStep(c.e,c.s,-1); propagate(c.e,c.si); saveActive(); render(); },
-  rUp:el=>{ const c=ctx(el); c.s.r=(c.s.r||0)+1; saveActive(); render(); },
-  rDn:el=>{ const c=ctx(el); c.s.r=Math.max(0,(c.s.r||0)-1); saveActive(); render(); },
+  rUp:el=>{ const c=ctx(el); setReps(c.s,(c.s.r||0)+1); saveActive(); render(); },
+  rDn:el=>{ const c=ctx(el); setReps(c.s,Math.max(0,(c.s.r||0)-1)); saveActive(); render(); },
+  reserve:el=>{
+    const {e,s}=ctx(el);
+    if(reserveEligible(e,s)){ s.reserve=!s.reserve; saveActive(); render(); }
+  },
   done:el=>{ audio(); const c=ctx(el); const s=c.s;
     if(!s.done&&s.w==null){ toast('Сначала укажите вес'); return; }
     s.done=!s.done; s.t=s.done?Date.now():null; s.hr=s.done&&hrFresh()?HR.bpm:null;
+    if(!s.done) delete s.reserve;
     if(s.done){ const sec=restAfter(c.ei,c.si); const nx=c.e.sets[c.si+1]; const lbl=nx?(nx.k==='r'?'Отдых перед разминкой':'Отдых перед рабочим подходом'):'Отдых перед следующим упражнением'; if(sec) startRest(sec,lbl);
-      if(c.e.sets.every(x=>x.done)) c.e.col=true; }
+      if(c.e.sets.every(x=>x.done&&(!reserveEligible(c.e,x)||x.reserve))) c.e.col=true; }
     ACT.lu=Date.now(); saveActive(); render(); },
   plates:el=>{ const c=ctx(el); platesSheet(c.ei,c.si); },
   exclT:el=>{ const {ei,si}=SHEET; const e=ACT.entries[ei], ex=exById(e.exId); if(!ex) return; const w=+el.dataset.w;
     ex.excl=isEx(ex,w)?(ex.excl||[]).filter(x=>Math.abs(+x-w)>1e-9):[...(ex.excl||[]),w];
     saveState(); render(); platesSheet(ei,si); },
-  setNear:el=>{ const e=ACT.entries[SHEET.ei], si=SHEET.si; e.sets[si].w=+el.dataset.w; propagate(e,si); closeSheet(); saveActive(); render(); },
+  setNear:el=>{ const e=ACT.entries[SHEET.ei], si=SHEET.si; setWeight(e.sets[si],+el.dataset.w); propagate(e,si); closeSheet(); saveActive(); render(); },
   exMenu:el=>{ const c=ctx(el); openSheet(`<div class="sheet-h"><h2>${esc(c.e.name)}</h2><button class="ib" data-a="closeSheet" aria-label="Закрыть">${IC.x}</button></div>
     <div class="list"><button class="li" data-a="exMv" data-d="-1">Переместить выше</button><button class="li" data-a="exMv" data-d="1">Переместить ниже</button><button class="li" data-a="exRecalc">Пересчитать вес по прогрессии</button><button class="li" data-a="delSet">Удалить последний подход</button><button class="li" data-a="addWarm">Добавить разминочный подход</button><button class="li" data-a="exRm" style="color:var(--bad)">Убрать из тренировки</button></div>`,{ei:c.ei}); },
   setMenu:el=>{ const c=ctx(el), s=c.s; const lab=el.textContent;
     openSheet(`<div class="sheet-h"><h2>Подход ${esc(lab)} · ${s.w==null?'—':fmt(s.w)+' кг'} × ${s.r}</h2><button class="ib" data-a="closeSheet" aria-label="Закрыть">${IC.x}</button></div>
     <div class="list"><button class="li" data-a="setKind">${s.k==='r'?'Сделать рабочим':'Сделать разминочным'}</button><button class="li" data-a="setDel" style="color:var(--bad)">Удалить подход</button></div>`,{ei:c.ei,si:c.si}); },
   setDel:()=>{ const e=ACT.entries[SHEET.ei]; e.sets.splice(SHEET.si,1); closeSheet(); saveActive(); render(); toast('Подход удалён'); },
-  setKind:()=>{ const s=ACT.entries[SHEET.ei].sets[SHEET.si]; s.k=s.k==='r'?'w':'r'; closeSheet(); saveActive(); render(); },
+  setKind:()=>{ const s=ACT.entries[SHEET.ei].sets[SHEET.si]; s.k=s.k==='r'?'w':'r'; delete s.reserve; setReps(s,s.r); closeSheet(); saveActive(); render(); },
   exMv:el=>{ const i=SHEET.ei, j=i+(+el.dataset.d); if(j<0||j>=ACT.entries.length){ closeSheet(); return; } const a=ACT.entries; [a[i],a[j]]=[a[j],a[i]]; closeSheet(); saveActive(); render(); },
   exRecalc:()=>{ const i=SHEET.ei, e=ACT.entries[i], ex=exById(e.exId); if(ex){ const n=buildEntry(ex,gymOf(ACT.gymId)); n.note=e.note; ACT.entries[i]=n; } closeSheet(); saveActive(); render(); },
   delSet:()=>{ const e=ACT.entries[SHEET.ei]; if(e.sets.length) e.sets.pop(); closeSheet(); saveActive(); render(); },
   addWarm:()=>{ const e=ACT.entries[SHEET.ei]; const fw=e.sets.find(x=>x.k==='w'); const i=e.sets.findIndex(x=>x.k==='w'); const list=options(exOf(e),gymOf(ACT.gymId)); e.sets.splice(i<0?e.sets.length:i,0,{k:'r',w:fw&&fw.w!=null?floorW(list,fw.w*.6):null,r:8,done:false}); closeSheet(); saveActive(); render(); },
   exRm:()=>{ const i=SHEET.ei; closeSheet(); confirmSheet('Убрать упражнение?','Подходы этого упражнения не сохранятся.','Убрать',()=>{ ACT.entries.splice(i,1); saveActive(); render(); },true); },
-  addSet:el=>{ const c=ctx(el); const last=[...c.e.sets].reverse().find(x=>x.k==='w')||c.e.sets[c.e.sets.length-1]; c.e.sets.push({k:'w',w:last?last.w:null,r:last?last.r:S.settings.repMin,done:false}); c.e.col=false; saveActive(); render(); },
+  addSet:el=>{ const c=ctx(el); const last=[...c.e.sets].reverse().find(x=>x.k==='w')||c.e.sets[c.e.sets.length-1]; c.e.sets.push({k:'w',w:last?last.w:null,r:last?workReps(last.r):S.settings.repMin,done:false}); c.e.col=false; saveActive(); render(); },
   exNote:el=>{ const c=ctx(el); openSheet(`<h2>Заметка: ${esc(c.e.name)}</h2><textarea class="in" id="exNoteT" placeholder="Например: болит локоть, узкий хват">${esc(c.e.note)}</textarea><div class="btns"><button class="btn" data-a="closeSheet">Отмена</button><button class="btn primary" data-a="exNoteSave">Сохранить</button></div>`,{ei:c.ei}); },
   exNoteSave:()=>{ ACT.entries[SHEET.ei].note=$('#exNoteT').value.trim(); closeSheet(); saveActive(); render(); },
   addEx:()=>openPicker('Добавить в тренировку',ids=>{ const gym=gymOf(ACT.gymId); ids.forEach(id=>{ const ex=exById(id); if(ex) ACT.entries.push(buildEntry(ex,gym)); }); saveActive(); render(); }),
@@ -1473,7 +1600,7 @@ const A={
   dExcl:el=>{ const d=UI.draft, w=+el.dataset.w; d.excl=isEx(d,w)?(d.excl||[]).filter(x=>Math.abs(+x-w)>1e-9):[...(d.excl||[]),w]; render(); },
   preOpen:el=>{ SHEET={tid:el.dataset.t,i:+el.dataset.i}; preSheet(); },
   preStep:el=>{ const ex=exById(preItem().it.exId), list=options(ex,gymOf(S.gymId)); const w=SHEET.w; SHEET.w=w==null?(list[Math.floor(list.length/6)]??20):(+el.dataset.d>0?upW(list,w):downW(list,w)); preSheet(); },
-  preR:el=>{ const r=SHEET.r||S.settings.repMin; const n=r+(+el.dataset.d); SHEET.r=n<1?null:Math.min(30,n); preSheet(); },
+  preR:el=>{ const r=SHEET.r||S.settings.repMin; SHEET.r=workReps(r+(+el.dataset.d))||null; preSheet(); },
   preSave:()=>{ const {it}=preItem(); if(!it) return closeSheet(); if(SHEET.w==null){ toast('Укажите вес'); return; } it.pre={w:SHEET.w,r:SHEET.r||null}; saveState(); closeSheet(); toast('Вес для этого шаблона задан'); render(); },
   preClear:()=>{ const {it}=preItem(); if(it) it.pre=null; saveState(); closeSheet(); toast('Вес снова по прогрессии'); render(); },
   hrConnect:()=>hrConnect(), hrOff:()=>{ hrOff(); render(); },
@@ -1529,7 +1656,7 @@ const A={
   mPlanAge:el=>{ const p=S.mito.profiles.find(x=>x.id===el.dataset.p); confirmSheet('Пересобрать таблицу?',`Таблица будет заменена исходными 8 неделями протокола для возраста ${p.age} (отдых ${p.age>=45?'75 и 90':'60 и 75'} с). Ваши правки в таблице пропадут.`,'Пересобрать',()=>{ p.plan=defPlan(p.age); p.week=Math.min(p.week,p.plan.length+1); saveState(); render(); }); },
   cSet:el=>{ UI.calc.w=+el.dataset.w; render(); },
   setOpt:el=>{ S.settings[el.dataset.k]=el.dataset.v; if(el.dataset.k==='theme') applyTheme(); saveState(); render(); if(el.dataset.k==='signal'){ audio(); signal('end'); } },
-  setNum:el=>{ const k=el.dataset.k, st=S.settings; st[k]=Math.min(+el.dataset.max,Math.max(+el.dataset.min,(+st[k]||0)+(+el.dataset.d))); if(st.repMax<=st.repMin) st.repMax=st.repMin+1; saveState(); render(); },
+  setNum:el=>{ const k=el.dataset.k, st=S.settings; st[k]=Math.min(+el.dataset.max,Math.max(+el.dataset.min,(+st[k]||0)+(+el.dataset.d))); saveState(); render(); },
   warmAdd:()=>{ S.settings.warm.push({p:90,r:3}); saveState(); render(); },
   warmDel:el=>{ S.settings.warm.splice(+el.dataset.i,1); saveState(); render(); },
   testSignal:()=>{ audio(); signal('pre'); setTimeout(()=>signal('end'),900); toast(S.settings.signal==='none'?'Сигнал выключен':'Если не было вибрации, телефон не разрешил её этой странице'); },
@@ -1539,8 +1666,8 @@ function applyTheme(){ const t=S.settings.theme; if(t==='auto') delete document.
 
 const F={
   gym:el=>{ S.gymId=el.value; saveState(); render(); },
-  w:el=>{ const c=ctx(el); const v=num(el.value); if(v!=null&&v<0&&exOf(c.e).equip!=='bodyweight'){ toast('Вес не может быть отрицательным'); render(); return; } if(v!=null&&v>1000){ toast('Слишком большой вес'); render(); return; } c.s.w=v==null?null:r2(v); propagate(c.e,c.si); saveActive(); render(); },
-  r:el=>{ const c=ctx(el); const v=num(el.value); c.s.r=v==null?0:Math.min(100,Math.max(0,Math.round(v))); saveActive(); render(); },
+  w:el=>{ const c=ctx(el); const v=num(el.value); if(v!=null&&v<0&&exOf(c.e).equip!=='bodyweight'){ toast('Вес не может быть отрицательным'); render(); return; } if(v!=null&&v>1000){ toast('Слишком большой вес'); render(); return; } setWeight(c.s,v==null?null:r2(v)); propagate(c.e,c.si); saveActive(); render(); },
+  r:el=>{ const c=ctx(el); const v=num(el.value); setReps(c.s,v==null?0:Math.min(100,Math.max(0,Math.round(v)))); saveActive(); render(); },
   actNote:el=>{ ACT.note=el.value; saveActive(); },
   sessNote:el=>{ const s=SESS.find(x=>x.id===UI.id); if(s){ s.note=el.value; saveSession(s); toast('Заметка сохранена'); } },
   dx:el=>{ const d=UI.draft, k=el.dataset.k; let v=el.value; if(k==='step'||k==='start'){ v=num(v); } if(k==='rest'){ v=num(v); v=v?Math.round(v):null; } if(k==='step'&&!(v>0)) v=5; d[k]=v; if(k==='equip'){ if(v==='barbell'&&!d.bar) d.bar='Олимпийский'; d.warm=v!=='bodyweight'; render(); } if(k==='machine') render(); },
@@ -1629,6 +1756,7 @@ $('#importFile').addEventListener('change',ev=>{ const f=ev.target.files[0]; ev.
   let loaded=false;
   if(IDB){ const st=await idbGet('S'); if(st){ S=migrate(st); SESS=(await idbGet('SESS'))||[]; ACT=(await idbGet('ACT'))||null; { const cd=(await idbGet('CARDIO'))||null; if(cd&&cd.start){ CAR.rec=cd; } else if(cd){ CAR.rec=cd.rec||null; CAR.tm=cd.tm||null; } } { const mr=(await idbGet('MITO'))||null; MITO.run=mr&&mr.v===2?mr:null; const r=MITO.run; if(r&&!r.done&&r.paused==null) r.paused=r.tr?(r.tr.k==='wait'?0:Math.max(0,r.tr.end-Date.now())):Math.max(0,r.t1-Date.now()); } loaded=true; } }
   if(!loaded){ const L=lsGet(); if(L&&L.S){ S=migrate(L.S); SESS=L.SESS||[]; ACT=L.ACT||null; } flush(); }
+  if(ACT) ACT.entries.forEach(e=>workSets(e).forEach(s=>{ if(!s.done) setReps(s,s.r); }));
   applyTheme(); render(); setInterval(tick,250);
   if(ACT) wakeOn();
   askPersist().then(()=>{ if(UI.tab==='more'||UI.view==='backup') render(); });
