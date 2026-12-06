@@ -422,13 +422,14 @@ function seedGyms(){ const fixed=[];for(let w=2;w<=50;w+=2) fixed.push(w);
   {id:'g_d23',name:'D23',bars:[{name:'Олимпийский',w:20},{name:'EZ',w:10}],plates:[{w:25,n:2},{w:20,n:4},{w:15,n:2},{w:10,n:4},{w:5,n:4},{w:2.5,n:4},{w:1.25,n:4}],db:{mode:'plates',handle:2,plates:[{w:5,n:4},{w:2.5,n:8},{w:1.25,n:8}],fixed:''},machines:[],kb:'16, 24, 32'},
   {id:'g_ddx',name:'DDX',bars:[{name:'Олимпийский',w:20},{name:'EZ',w:10}],plates:[{w:25,n:8},{w:20,n:8},{w:15,n:4},{w:10,n:8},{w:5,n:8},{w:2.5,n:8},{w:1.25,n:4}],db:{mode:'fixed',handle:2,plates:[],fixed:fixed.join(', ')},machines:ddxMachines(),kb:'8, 12, 16, 20, 24, 28, 32'}];}
 function ddxMachines(){ return [{id:'m1',name:'Верхний блок',type:'stack',step:5,min:5,max:100},{id:'m2',name:'Нижний блок',type:'stack',step:5,min:5,max:100},{id:'m3',name:'Кроссовер',type:'stack',step:2.5,min:2.5,max:50},{id:'m4',name:'Жим ногами',type:'plate',base:0,sides:2},{id:'m5',name:'Тренажёр Смита',type:'plate',base:15,sides:2}]; }
+const M_FOUR_BY_FOUR={reps:4,work:4,rest:3};
 function freshState(){
   const T=(id,name,ids)=>({id,name,items:ids.map(i=>({exId:'x_'+i}))});
   return {v:2,_u:0,settings:clone(DEF_SETTINGS),gyms:seedGyms(),gymId:'g_d23',exercises:seedExercises(),
     templates:[T('t_a','Тренировка А',['squat','bench','row','ohp_db']),T('t_b','Тренировка Б',['deadlift','ohp','pullup','curl_ez']),T('t_c','Тренировка В',['legpress','incline','latpull','pushdown'])],
     nextTpl:'t_a',body:[],hint:true,mito:defMito()};
 }
-function migrate(s){ if(!s.mito||!Array.isArray(s.mito.profiles)||!s.mito.profiles.length) s.mito=defMito(); s.mito.profiles=s.mito.profiles.map(p=>{ if(p.v===2){ const d=defProfile('',p.age||40); for(const k in d) if(p[k]==null) p[k]=d[k]; return p; } return Object.assign(defProfile(p.name||'Профиль',p.age||40),{id:p.id,hrMax:p.hrMax||null}); }); if(!s.mito.profiles.some(p=>p.id===s.mito.active)) s.mito.active=s.mito.profiles[0].id; s.settings=Object.assign(clone(DEF_SETTINGS),s.settings||{}); s.settings.cardio=Object.assign(clone(DEF_SETTINGS.cardio),s.settings.cardio||{}); s.gyms=s.gyms||[]; s.exercises=s.exercises||[]; s.templates=s.templates||[]; s.body=s.body||[];
+function migrate(s){ if(!s.mito||!Array.isArray(s.mito.profiles)||!s.mito.profiles.length) s.mito=defMito(); s.mito.profiles=s.mito.profiles.map(migrateMitoProfile); if(!s.mito.profiles.some(p=>p.id===s.mito.active)) s.mito.active=s.mito.profiles[0].id; s.settings=Object.assign(clone(DEF_SETTINGS),s.settings||{}); s.settings.cardio=Object.assign(clone(DEF_SETTINGS.cardio),s.settings.cardio||{}); s.gyms=s.gyms||[]; s.exercises=s.exercises||[]; s.templates=s.templates||[]; s.body=s.body||[];
   s.settings.repMax=Math.max(2,workReps(+s.settings.repMax||DEF_SETTINGS.repMax));
   s.settings.repMin=Math.max(1,Math.min(s.settings.repMax-1,+s.settings.repMin||DEF_SETTINGS.repMin));
   s.gyms.forEach(g=>{ if(!Array.isArray(g.machines)) g.machines=g.id==='g_ddx'&&(s.v||1)<2?ddxMachines():[]; if(g.kb==null) g.kb=g.id==='g_ddx'?'8, 12, 16, 20, 24, 28, 32':''; g.machines.forEach(m=>{ if(!m.id) m.id='m'+uid(); }); });
@@ -701,8 +702,14 @@ function viewCardio(){ const c=cs();
 
 /* ---------- mitochondria protocol v2 (aerobike, revised by research) ---------- */
 const MITO={run:null};
-const MTYPES={A:'Спринты',B:'Аэробная',T:'Тесты',SE:'Скоростная выносливость'};
-function defPlan(age){ const r1=age>=45?75:60, r2=age>=45?90:75;
+const MTYPES={A:'Спринты',I:'Интервалы 4 × 4',B:'Аэробная',T:'Тесты',SE:'Скоростная выносливость'};
+const M_TEST_NAMES={fix:'10 минут на заданном пульсе',rsa:'8 повторных спринтов по 8 с',max:'5 минут на результат'};
+const M_POWER_TYPES={peak:'Пиковые ватты',mean:'Средние ватты',finish:'Ватты на финише'};
+const M_RSA_COUNT=8, M_TEST_HR_TOLERANCE=2;
+const mIsHard=type=>type==='A'||type==='I';
+const mIsCounted=type=>mIsHard(type)||type==='B';
+const mCanFlagHr=type=>type==='A'||type==='SE';
+function legacyMitoPlan(age){ const r1=age>=45?75:60, r2=age>=45?90:75;
   const A=(series,sets,work,rest)=>({series,sets,work,rest});
   return [
     {a:A(2,5,8,r1),b:{type:'z2',min:30,reps:4,work:4,rest:3},deload:false,tests:false,se:false},
@@ -713,7 +720,21 @@ function defPlan(age){ const r1=age>=45?75:60, r2=age>=45?90:75;
     {a:A(3,8,10,r2),b:{type:'z2',min:40,reps:4,work:4,rest:3},deload:false,tests:false,se:true},
     {a:A(4,6,10,r2),b:{type:'int',min:30,reps:5,work:4,rest:3},deload:false,tests:false,se:true},
     {a:A(2,6,10,Math.max(r2,90)),b:{type:'z2',min:30,reps:4,work:4,rest:3},deload:true,tests:true,se:false}]; }
-function defProfile(name,age){ return {v:2,id:'p'+uid(),name,age,hrMax:null,warm:480,cool:300,between:300,byHr:false,recHi:70,hrStop:80,pDrop:15,mode:'count',nA:1,nB:1,week:1,doneA:0,doneB:0,plan:defPlan(age)}; }
+function defPlan(){
+  return [[1,5,30],[1,6,35],[2,4,35],[1,5,25],[2,4,35],[2,5,40],[2,5,40],[1,5,30]].map(([series,sets,min],i)=>{
+    const deload=i===3||i===7;
+    return {a:{series,sets,work:8,rest:120},b:{type:'z2',min,...M_FOUR_BY_FOUR},deload,tests:deload,se:false};
+  });
+}
+function defProfile(name,age){ return {v:2,id:'p'+uid(),name,age,hrMax:null,testBike:'',warm:480,cool:300,between:300,byHr:false,recHi:70,hrStop:80,pDrop:15,mode:'count',nA:1,nB:1,week:1,doneA:0,doneB:0,plan:defPlan()}; }
+function migrateMitoProfile(p){
+  const defaults=defProfile(p.name||'Профиль',p.age||40);
+  if(p.v!==2) return {...defaults,id:p.id,hrMax:p.hrMax||null};
+  const plan=JSON.stringify(p.plan);
+  if([30,52].some(age=>plan===JSON.stringify(legacyMitoPlan(age)))) p.plan=defaults.plan;
+  for(const k in defaults) if(p[k]==null) p[k]=defaults[k];
+  return p;
+}
 function defMito(){ const p=defProfile('Мой профиль',52); return {profiles:[p],active:p.id}; }
 const mp=()=>{ const m=S.mito; return m.profiles.find(p=>p.id===m.active)||m.profiles[0]; };
 const mHrMax=p=>p.hrMax||Math.round(208-0.7*p.age);
@@ -722,17 +743,25 @@ const mAvg=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:null;
 function mSig(k){ if(MITO.run&&MITO.run.muted) return; cSig(k); }
 
 function mBuild(p,type,w,opts){ const st=[]; const pc=x=>mPct(p,x);
-  st.push({ph:'warm',sec:type==='B'?Math.min(p.warm,300):type==='T'?600:p.warm,lbl:'Разминка',hint:type==='A'||type==='T'||type==='SE'?'Лёгкое кручение, в конце 2–3 разгона на 50–70%':'Лёгкое кручение'});
-  if(type==='A'){ const a=w.a; for(let se=1;se<=a.series;se++){ for(let n=1;n<=a.sets;n++){ st.push({ph:'work',sec:a.work,se,n,S:a.series,N:a.sets,lbl:'РАБОТА',hint:'Почти максимум · RPE 9–10'}); if(n<a.sets) st.push({ph:'rest',sec:a.rest,lbl:'Отдых · лёгкое кручение'}); } if(se<a.series) st.push({ph:'between',sec:p.between,lbl:'Отдых между сериями',hint:'Пусть дыхание успокоится'}); } }
+  st.push({ph:'warm',sec:type==='T'?600:p.warm,lbl:'Разминка',hint:mCanFlagHr(type)||type==='T'?'Лёгкое кручение, в конце 2–3 коротких плавных разгона':'Начните легко, постепенно наберите темп'});
+  if(type==='A'){ const a=w.a; for(let se=1;se<=a.series;se++){ for(let n=1;n<=a.sets;n++){ st.push({ph:'work',sec:a.work,se,n,S:a.series,N:a.sets,lbl:'РАБОТА',hint:'Быстро и подконтрольно. Сохраняйте технику.'}); if(n<a.sets) st.push({ph:'rest',sec:a.rest,lbl:'Отдых · лёгкое кручение'}); } if(se<a.series) st.push({ph:'between',sec:p.between,lbl:'Отдых между сериями',hint:'Пусть дыхание успокоится'}); } }
   if(type==='SE'){ for(let n=1;n<=4;n++){ st.push({ph:'work',sec:20,se:1,n,S:1,N:4,lbl:'РАБОТА',hint:'Мощно, держать темп все 20 с'}); if(n<4) st.push({ph:'rest',sec:210,lbl:'Отдых · лёгкое кручение'}); } }
-  if(type==='B'){ const b=w.b; if(b.type==='z2') st.push({ph:'steady',sec:b.min*60,lbl:'Зона 2',zone:[pc(65),pc(75)],hint:'Ровно, можно говорить фразами'});
-    else for(let i=1;i<=b.reps;i++){ st.push({ph:'steady',sec:b.work*60,lbl:`Интервал ${i} из ${b.reps}`,zone:[pc(85),pc(90)],hint:'Тяжело, но ровно все 4 минуты'}); if(i<b.reps) st.push({ph:'rest',sec:b.rest*60,lbl:'Отдых · лёгкое кручение'}); } }
-  if(type==='T'){ const o=opts||{fix:true,rsa:true,max:true};
-    if(o.fix) st.push({ph:'steady',sec:600,test:'fix',lbl:'Тест 1 · 10 мин на пульсе',zone:[pc(70),pc(75)],hint:'Держите пульс в коридоре. Запомните средние ватты за последние 5 минут'});
-    if(o.fix&&(o.rsa||o.max)) st.push({ph:'between',sec:180,lbl:'Отдых'});
-    if(o.rsa) for(let n=1;n<=8;n++){ st.push({ph:'work',sec:8,se:1,n,S:1,N:8,test:'rsa',lbl:'СПРИНТ',hint:'Всё, что есть · all-out'}); if(n<8) st.push({ph:'rest',sec:52,lbl:'Отдых · запишите ватты'}); }
-    if(o.rsa&&o.max) st.push({ph:'between',sec:300,lbl:'Отдых перед последним тестом'});
-    if(o.max) st.push({ph:'steady',sec:300,test:'max',lbl:'Тест 3 · 5 минут на максимум',hint:'Ровно и максимально. Запомните средние ватты или калории'}); }
+  if(type==='B'&&w.b.type==='z2') st.push({ph:'steady',sec:w.b.min*60,lbl:'Зона 2',zone:[pc(65),pc(75)],easy:true,hint:'Ровно, можно говорить полными фразами'});
+  if(type==='I'||(type==='B'&&w.b.type==='int')){
+    const b=type==='I'?M_FOUR_BY_FOUR:w.b;
+    for(let i=1;i<=b.reps;i++){
+      st.push({ph:'steady',sec:b.work*60,lbl:`Интервал ${i} из ${b.reps}`,zone:[pc(85),pc(90)],interval:true,hint:'Тяжело, но ровно. Дайте пульсу подняться постепенно.'});
+      if(i<b.reps) st.push({ph:'rest',sec:b.rest*60,lbl:'Отдых · лёгкое кручение'});
+    }
+  }
+  if(type==='T'){
+    if(opts.kind==='fix') st.push({ph:'steady',sec:600,test:'fix',lbl:'10 минут на заданном пульсе',zone:[opts.targetHr-M_TEST_HR_TOLERANCE,opts.targetHr+M_TEST_HR_TOLERANCE],hint:'Запомните средние ватты за последние 5 минут'});
+    if(opts.kind==='rsa') for(let n=1;n<=M_RSA_COUNT;n++){
+      st.push({ph:'work',sec:8,se:1,n,S:1,N:M_RSA_COUNT,test:'rsa',lbl:'СПРИНТ',hint:'Максимальное усилие с сохранением техники'});
+      if(n<M_RSA_COUNT) st.push({ph:'rest',sec:52,lbl:'Отдых · запишите ватты'});
+    }
+    if(opts.kind==='max') st.push({ph:'steady',sec:300,test:'max',lbl:'5 минут на результат',hint:'Держите тяжёлый ровный темп. Запишите средние ватты или калории.'});
+  }
   st.push({ph:'cool',sec:p.cool,lbl:'Заминка',hint:'Лёгкое кручение'});
   return st; }
 const mStep=()=>{ const r=MITO.run; return r&&r.steps[r.idx]; };
@@ -742,22 +771,34 @@ function mEnter(i){ const r=MITO.run, now=Date.now(); r.tr=null; r.idx=i; const 
   else if(s.ph==='steady') mSig('go');
   persist(); if(UI.view==='mito') render(); }
 function mDone(){ const r=MITO.run; r.done=true; r.doneAt=Date.now()-r.start; r.tr=null; r.idx=r.steps.length; mSig('tmEnd'); persist(); if(UI.view==='mito') render(); }
-function mEndStep(){ const r=MITO.run, s=mStep(), now=Date.now(); if(!s){ mDone(); return; }
+function mHoldForHighHr(r,now){
+  if(!mCanFlagHr(r.type)||!hrFresh()||HR.bpm<=r.hrStop) return false;
+  r.warnStop=HR.bpm;
+  r.tr={k:'stop',start:now};
+  mSig('hi'); saveActive(true); if(UI.view==='mito') render();
+  return true;
+}
+function mEndStep(early=false){ const r=MITO.run, s=mStep(), now=Date.now(); if(!s){ mDone(); return; }
   const nx=r.steps[r.idx+1];
-  if(s.ph==='work'){ const rc=r.recs[r.recs.length-1]; if(rc){ rc.endT=now; rc.restSec=nx&&nx.ph==='rest'?nx.sec:null; if(!rc.restSec) rc.hrRest=-1; } mSig('stop'); }
-  else if(s.ph==='steady') mSig('tmEnd');
-  if(s.ph==='rest'&&(r.type==='A'||r.type==='SE')&&!r.warnStop&&hrFresh()&&HR.bpm>r.hrStop){ r.warnStop=HR.bpm; mSig('hi'); }
+  if(early&&r.test&&s.ph!=='cool') r.testInterrupted=true;
+  if(s.ph==='work'){ const rc=r.recs[r.recs.length-1]; if(rc){ rc.endT=now; rc.full=!early; rc.restSec=nx&&nx.ph==='rest'?nx.sec:null; if(!rc.restSec) rc.hrRest=-1; } mSig('stop'); }
+  else if(s.ph==='steady'){ if(s.test&&!early) r.testComplete=true; mSig('tmEnd'); }
+  if(nx?.ph==='work'&&(s.ph==='rest'||s.ph==='between')&&mHoldForHighHr(r,now)) return;
   if(nx&&nx.ph==='work'&&s.ph==='rest'&&r.byHr&&hrFresh()&&HR.bpm>r.recHi){ r.tr={k:'wait',start:now}; persist(); if(UI.view==='mito') render(); return; }
   mEnter(r.idx+1); }
 function mZone(s,now){ const r=MITO.run, z=r.zs; if(!hrFresh()) return; const b=HR.bpm; const out=b>s.zone[1]?'hi':b<s.zone[0]?'lo':null;
-  if(now-r.t0>30000){ r.zt=(r.zt||0)+(out?0:.2); r.zn=(r.zn||0)+.2; }
+  const elapsed=s.sec*1000-(r.t1-now);
+  if(elapsed>30000){ r.zt=(r.zt||0)+(out?0:.2); r.zn=(r.zn||0)+.2; }
   if(out!==z.out){ z.out=out; z.since=now; if(UI.view==='mito') render(); }
-  if(out&&z.sig!==out&&now-z.since>=8000&&now-r.t0>30000){ z.sig=out; mSig(out); }
+  const signalAfter=out==='lo'?(s.interval?90000:s.test==='fix'?120000:30000):30000;
+  if(out&&!(s.easy&&out==='lo')&&z.sig!==out&&now-z.since>=8000&&elapsed>signalAfter){ z.sig=out; mSig(out); }
   if(!out) z.sig=null; }
 function mTick(){ const r=MITO.run; if(!r||r.done||r.paused!=null) return; const now=Date.now();
   const rc=r.recs[r.recs.length-1];
   if(rc&&rc.endT&&rc.hrRest==null&&rc.restSec&&now-rc.endT>=rc.restSec*1000){ rc.hrRest=hrFresh()?HR.bpm:-1; if(rc.hrRest>0&&rc.peak) rc.drop=rc.peak-rc.hrRest; persist(); }
-  if(r.tr){ if(r.tr.k==='wait'){ if(!hrFresh()||HR.bpm<=r.recHi){ r.waitAcc=Math.round((now-r.tr.start)/1000); if(hrFresh()) mSig('lo'); r.tr={k:'ready',end:now+3000}; r.lastTick=null; persist(); if(UI.view==='mito') render(); } else updMito(); return; }
+  if(r.tr){ if(r.tr.k==='stop'){ updMito(); return; }
+    if(mHoldForHighHr(r,now)) return;
+    if(r.tr.k==='wait'){ if(!hrFresh()||HR.bpm<=r.recHi){ r.waitAcc=Math.round((now-r.tr.start)/1000); if(hrFresh()) mSig('lo'); r.tr={k:'ready',end:now+3000}; r.lastTick=null; persist(); if(UI.view==='mito') render(); } else updMito(); return; }
     const sec=Math.ceil((r.tr.end-now)/1000); if(sec>0&&sec!==r.lastTick){ r.lastTick=sec; mSig('tick'); } if(now>=r.tr.end) mEnter(r.idx+1); else updMito(); return; }
   const s=mStep(); if(!s) return;
   const rem=r.t1-now, sec=Math.ceil(rem/1000), nx=r.steps[r.idx+1];
@@ -771,12 +812,17 @@ function mitoHr(b){ const r=MITO.run; if(!r||r.done) return; const now=Date.now(
   const t=Math.round((now-r.start)/1000), l=r.s[r.s.length-1]; if(!l||t-l[0]>=2){ r.s.push([t,b]); persist(); }
   const rc=r.recs[r.recs.length-1]; if(rc&&(rc.hrRest==null||now-rc.startMs<40000)&&(rc.peak==null||b>rc.peak)) rc.peak=b;
   const s=mStep();
-  if(s&&s.test==='max'){ r.res.maxHr=Math.max(r.res.maxHr||0,b); }
-  if(s&&s.test==='fix'&&now-r.t0>=(s.sec-300)*1000){ r.res.fixSum=(r.res.fixSum||0)+b; r.res.fixN=(r.res.fixN||0)+1; }
+  if(r.paused==null&&s?.test==='max'){ r.res.maxHr=Math.max(r.res.maxHr||0,b); }
+  if(r.paused==null&&s?.test==='fix'&&r.t1-now<=300000){ r.res.fixSum=(r.res.fixSum||0)+b; r.res.fixN=(r.res.fixN||0)+1; }
   updMito(); }
 function mBigTxt(){ const r=MITO.run, now=Date.now(); if(r.done) return fmtDur(r.doneAt); if(r.paused!=null) return fmtSec(Math.ceil(r.paused/1000));
-  if(r.tr) return r.tr.k==='wait'?'+'+fmtSec((now-r.tr.start)/1000):String(Math.max(1,Math.ceil((r.tr.end-now)/1000)));
+  if(r.tr) return r.tr.k==='ready'?String(Math.max(1,Math.ceil((r.tr.end-now)/1000))):'+'+fmtSec((now-r.tr.start)/1000);
   return fmtSec(Math.ceil(Math.max(0,r.t1-now)/1000)); }
+function mPauseClock(r){
+  if(r.tr?.k==='stop') return;
+  if(r.test&&r.steps[r.idx]?.ph!=='cool') r.testInterrupted=true;
+  r.paused=r.tr?.k==='wait'?0:Math.max(0,(r.tr?.end??r.t1)-Date.now());
+}
 function mDesc(s){ if(!s) return ''; if(s.ph==='work') return s.test==='rsa'?`спринт ${s.n} из ${s.N}`:`серия ${s.se} из ${s.S}, подход ${s.n} из ${s.N}`; if(s.ph==='cool') return 'заминка'; return s.lbl.toLowerCase(); }
 function mProgTxt(){ const r=MITO.run; if(r.done){ const n=r.recs.filter(x=>x.endT).length; return n?`Выполнено подходов: ${n}`:'Время: '+durTxt(r.doneAt); }
   const s=mStep(), nx=r.steps[r.idx+1]; if(r.tr) return 'Дальше: '+mDesc(nx);
@@ -785,125 +831,189 @@ function mProgTxt(){ const r=MITO.run; if(r.done){ const n=r.recs.filter(x=>x.en
 function mLastTxt(){ const r=MITO.run, ls=[...r.recs].reverse().find(s=>s.endT); if(!ls) return '';
   return `${ls.test==='rsa'?'Спринт '+ls.n:'Подход '+ls.se+'.'+ls.n}: пик пульса <b>${ls.peak??'—'}</b>${ls.drop!=null?` · за ${ls.restSec} с упал на <b>${ls.drop}</b>`:''}`; }
 function mHrColor(){ const r=MITO.run, s=mStep(); if(!hrFresh()) return ''; const b=HR.bpm;
-  if(s&&s.ph==='steady'&&s.zone) return b>s.zone[1]?'var(--bad)':b<s.zone[0]?'var(--p-blue)':'var(--good)';
-  return b>r.hrStop?'var(--bad)':'var(--fg)'; }
+  if(s&&s.ph==='steady'&&s.zone) return b>s.zone[1]?'var(--bad)':b<s.zone[0]?(s.easy?'var(--fg)':'var(--p-blue)'):'var(--good)';
+  return r.tr?.k==='stop'&&b>r.hrStop?'var(--bad)':'var(--fg)'; }
+const mResumeHrLimit=r=>r.byHr?Math.min(r.hrStop,r.recHi):r.hrStop;
+const mMayResumeHr=r=>r?.tr?.k==='stop'&&hrFresh()&&HR.bpm<=mResumeHrLimit(r);
 function updMito(){ const r=MITO.run; if(!r||UI.view!=='mito') return;
   const a=$('#mBig'); if(a) a.textContent=mBigTxt(); const t=$('#mTot'); if(t) t.textContent=fmtDur(r.done?r.doneAt:Date.now()-r.start);
   const h=$('#mHrv'); if(h){ h.textContent=hrFresh()?HR.bpm:'—'; h.style.color=mHrColor(); }
+  const resume=$('#mHrResume'); if(resume) resume.disabled=!mMayResumeHr(r);
   const l=$('#mLast'); if(l) l.innerHTML=mLastTxt(); }
-function mDropPct(){ const r=MITO.run; if(r.type!=='A') return null; const ls=[...r.recs].reverse().find(x=>x.endT); if(!ls||ls.w==null) return null;
-  const same=r.recs.filter(x=>x.se===ls.se&&x.w!=null); if(same.length<2) return null; const best=Math.max(...same.map(x=>x.w)); const d=Math.round((1-ls.w/best)*100); return d>=r.pDrop?d:null; }
+function mDropPct(){ const r=MITO.run; if(r.type!=='A') return null; const ls=[...r.recs].reverse().find(x=>x.endT); if(!ls||!(ls.w>0)) return null;
+  const same=r.recs.filter(x=>x.se===ls.se&&x.w>0); if(same.length<2) return null; const best=Math.max(...same.map(x=>x.w)); const d=(1-ls.w/best)*100; return d+1e-9>=r.pDrop?Math.round(d):null; }
 function mSeriesLeft(){ const r=MITO.run; for(let j=r.idx;j<r.steps.length;j++){ const s=r.steps[j]; if(s.ph==='between'||s.ph==='cool') return false; if(s.ph==='work') return true; } return false; }
-function mEndSeries(){ const r=MITO.run; let j=r.idx; while(j<r.steps.length&&r.steps[j].ph!=='between'&&r.steps[j].ph!=='cool') j++; r.paused=null; mEnter(j); }
+function mEndSeries(){ const r=MITO.run; if(!r||r.type!=='A'||r.tr?.k==='stop') return; let j=r.idx; while(j<r.steps.length&&r.steps[j].ph!=='between'&&r.steps[j].ph!=='cool') j++; r.paused=null; mEnter(j); }
 
 function mTests(pid){ return fin().filter(s=>s.kind==='mito'&&s.v===2&&s.type==='T'&&s.profileId===pid); }
-function mTargets(p){ const T=mTests(p.id).reverse(); const rs=T.find(s=>s.res&&s.res.rsaBest), fx=T.find(s=>s.res&&s.res.fixW);
-  return {sprintW:rs?Math.round(rs.res.rsaBest*0.9):null,rsaBest:rs?rs.res.rsaBest:null,rsaDate:rs?rs.start:null,z2W:fx?fx.res.fixW:null,z2Hr:fx?fx.res.fixHr:null,z2Date:fx?fx.start:null}; }
-function mCompare(a,b){ // a = earlier test, b = later; returns {cmp:n, better:[...], worse:[...]}
-  const A=a.res||{}, B=b.res||{}, out={cmp:0,better:[],same:[]};
-  const chk=(name,x,y,up,th)=>{ if(x==null||y==null) return; out.cmp++; const d=up?(y-x)/x*100:(x-y); if(d>=th) out.better.push(name); else out.same.push(name); };
-  chk('ватты на пульсе',A.fixW,B.fixW,true,2); chk('падение мощности в спринтах',A.rsaDec,B.rsaDec,false,1); chk('средние ватты в спринтах',A.rsaMean,B.rsaMean,true,2);
-  chk('5 минут (ватты)',A.maxW,B.maxW,true,2); chk('5 минут (калории)',A.maxCal,B.maxCal,true,2); return out; }
-function mAdvice(p){ const T=mTests(p.id); if(T.length<2) return null; const last=T[T.length-1], prev=T[T.length-2];
-  if(last.advice||Date.now()-last.start>21*864e5) return null; const c=mCompare(prev,last); if(!c.cmp||c.better.length) return null;
-  const P=p.plan, wk=last.week; const rep=wk>1&&wk<P.length?wk-1:null; return {s:last,rep,end:wk>=P.length}; }
-function mStartRun(type,opts){ const p=mp(); const wi=Math.min(p.week,p.plan.length), w=p.plan[wi-1]; if(!w){ toast('В таблице нет недель'); return; }
+function mRsaResult(recs){
+  const watts=new Map();
+  for(const s of recs){
+    if(s.test==='rsa'&&s.full!==false&&Number.isInteger(s.n)&&s.n>=1&&s.n<=M_RSA_COUNT&&Number.isFinite(s.w)&&s.w>0) watts.set(s.n,s.w);
+  }
+  const count=watts.size;
+  if(count!==M_RSA_COUNT) return {count};
+  const values=[...watts.values()], best=Math.max(...values), mean=mAvg(values);
+  return {count,stats:{rsaBest:best,rsaMean:Math.round(mean),rsaDec:Math.round((1-mean/best)*1000)/10}};
+}
+function mSameTest(a,b){
+  const A=a.test, B=b.test;
+  return A?.complete&&B?.complete&&A.kind===B.kind&&a.gymId===b.gymId&&
+    A.bike&&B.bike&&A.bike.toLowerCase()===B.bike.toLowerCase()&&A.metric===B.metric;
+}
+function mCompare(a,b){
+  if(!mSameTest(a,b)) return {rows:[]};
+  const A=a.res||{}, B=b.res||{}, rows=[];
+  const add=(label,x,y,unit)=>{ if(Number.isFinite(x)&&Number.isFinite(y)) rows.push({label,x,y,unit}); };
+  if(b.test.kind==='fix'){
+    if(!(A.fixHr>0&&B.fixHr>0)) return {rows,reason:'Для сравнения нужен средний пульс в обеих попытках.'};
+    if(Math.abs(A.fixHr-B.fixHr)>M_TEST_HR_TOLERANCE) return {rows,reason:`Средний пульс отличался: ${A.fixHr} и ${B.fixHr} уд/мин.`};
+    if(A.fixW>0&&B.fixW>0) add('При сопоставимом пульсе',A.fixW,B.fixW,'Вт');
+  } else if(b.test.kind==='rsa'){
+    const x=mRsaResult(a.recs||[]).stats, y=mRsaResult(b.recs||[]).stats;
+    if(x&&y){ add('Средняя мощность',x.rsaMean,y.rsaMean,'Вт'); add('Падение мощности',x.rsaDec,y.rsaDec,'%'); }
+  } else {
+    if(A.maxW>0&&B.maxW>0) add('Средняя мощность',A.maxW,B.maxW,'Вт');
+    if(A.maxCal>0&&B.maxCal>0) add('Показание счётчика',A.maxCal,B.maxCal,'ккал');
+  }
+  return {rows};
+}
+function mFixedTestTarget(p,bike,gymId){
+  const old=mTests(p.id).reverse().find(s=>s.test?.kind==='fix'&&s.test.complete&&
+    s.gymId===gymId&&s.test.bike?.toLowerCase()===bike.toLowerCase()&&s.test.targetHr>0);
+  return old?old.test.targetHr:Math.round(mHrMax(p)*.725);
+}
+function mStartRun(type,opts){ const p=mp(), gym=gymOf(S.gymId); const wi=Math.min(p.week,p.plan.length), w=p.plan[wi-1]; if(!w){ toast('В таблице нет недель'); return; }
+  if(p.week<=p.plan.length&&mIsHard(type)&&p.mode==='count'&&p.doneA>=p.nA){ toast('Сессия A уже засчитана. Следующая по плану — B.'); return; }
   audio(); wakeOn(); hrAuto(); closeSheet();
-  const desc=type==='A'?`${w.a.series} × ${w.a.sets} × ${w.a.work} с, отдых ${w.a.rest} с`:type==='B'?(w.b.type==='z2'?`Зона 2 · ${w.b.min} мин`:`${w.b.reps} × ${w.b.work} мин на 85–90%, отдых ${w.b.rest} мин`):type==='SE'?'4 × 20 с, отдых 3:30':'Тесты';
-  const TG=mTargets(p);
-  MITO.run={v:2,id:uid(),pid:p.id,pname:p.name,type,week:wi,deload:!!w.deload,desc,start:Date.now(),steps:mBuild(p,type,w,opts).map(st=>{ if(st.ph==='work'&&!st.test&&type==='A'&&TG.sprintW) st.hint=`Почти максимум · цель ≥ ${TG.sprintW} Вт`; if(st.ph==='steady'&&st.lbl==='Зона 2'&&TG.z2W) st.hint=`Ровно · ориентир ≈ ${TG.z2W} Вт`; return st; }),idx:0,recs:[],s:[],res:{},
-    tg:mTargets(p),hrMax:mHrMax(p),hrStop:mPct(p,p.hrStop),recHi:mPct(p,p.recHi),byHr:p.byHr,pDrop:p.pDrop,muted:false,paused:null,tr:null,waitAcc:0};
+  const desc=type==='A'?`${w.a.series} × ${w.a.sets} × ${w.a.work} с, отдых ${w.a.rest} с`:type==='B'?mBDesc(w.b):type==='I'?'4 × 4 мин, отдых 3 мин':type==='SE'?'4 × 20 с, отдых 3:30':M_TEST_NAMES[opts.kind];
+  MITO.run={v:2,id:uid(),pid:p.id,pname:p.name,type,week:wi,deload:!!w.deload,desc,start:Date.now(),steps:mBuild(p,type,w,opts),idx:0,recs:[],s:[],res:{},test:opts,
+    gymId:gym.id,gymName:gym.name,hrMax:mHrMax(p),hrStop:mPct(p,p.hrStop),recHi:mPct(p,p.recHi),byHr:p.byHr,pDrop:p.pDrop,muted:false,paused:null,tr:null,waitAcc:0};
   mEnter(0); UI.view='mito'; render(); window.scrollTo(0,0); }
 function mSave(counted){ const r=MITO.run; if(!r) return; const p=S.mito.profiles.find(x=>x.id===r.pid);
   const recs=r.recs.filter(x=>x.endT).map(x=>{ const {startMs,endT,...o}=x; if(o.hrRest===-1) o.hrRest=null; return o; });
   const res={...r.res}; if(res.fixN) res.fixHr=Math.round(res.fixSum/res.fixN); delete res.fixSum; delete res.fixN;
-  const rs=recs.filter(x=>x.test==='rsa'&&x.w); if(rs.length>=2){ const best=Math.max(...rs.map(x=>x.w)), mean=mAvg(rs.map(x=>x.w)); res.rsaBest=best; res.rsaMean=Math.round(mean); res.rsaDec=Math.round((1-mean/best)*1000)/10; }
-  const s={id:r.id,kind:'mito',v:2,type:r.type,profileId:r.pid,name:MTYPES[r.type]+' · '+r.pname,start:r.start,end:r.start+(r.doneAt||Date.now()-r.start),gymId:S.gymId,gymName:gymOf(S.gymId).name,tplId:null,note:'',entries:[],prs:[],
-    week:r.week,deload:r.deload,desc:r.desc,hrMax:r.hrMax,hrStop:r.hrStop,recs,res,warnStop:r.warnStop||null,zonePct:r.zn?Math.round(100*(r.zt||0)/r.zn):null,counted:!!counted};
+  const rsa=mRsaResult(recs);
+  const test=r.test?{...r.test,complete:!r.testInterrupted&&(r.test.kind==='rsa'?Boolean(rsa.stats):r.testComplete===true)}:undefined;
+  if(rsa.stats&&(!test||test.complete)) Object.assign(res,rsa.stats);
+  const gym=gymOf(r.gymId||S.gymId);
+  const s={id:r.id,kind:'mito',v:2,type:r.type,profileId:r.pid,name:MTYPES[r.type]+' · '+r.pname,start:r.start,end:r.start+(r.doneAt||Date.now()-r.start),gymId:r.gymId||gym.id,gymName:r.gymName||gym.name,tplId:null,note:'',entries:[],prs:[],
+    week:r.week,deload:r.deload,desc:r.desc,hrMax:r.hrMax,hrStop:r.hrStop,recs,res,test,warnStop:r.warnStop||null,zonePct:r.zn?Math.round(100*(r.zt||0)/r.zn):null,counted:!!counted};
   const hs=hrSummary({s:r.s},r.hrMax); if(hs) s.hr=hs;
   SESS.push(s); saveSession(s);
-  if(counted&&p&&p.mode==='count'&&(r.type==='A'||r.type==='B')){ if(r.type==='A') p.doneA=(p.doneA||0)+1; else p.doneB=(p.doneB||0)+1;
+  if(counted&&p&&p.mode==='count'&&mIsCounted(r.type)){ if(mIsHard(r.type)) p.doneA=(p.doneA||0)+1; else p.doneB=(p.doneB||0)+1;
     if(p.doneA>=p.nA&&p.doneB>=p.nB){ p.week=Math.min(p.week+1,p.plan.length+1); p.doneA=0; p.doneB=0; } }
   MITO.run=null; saveState(); flush(); if(!ACT) wakeOff(); closeSheet();
   UI.tab='hist'; UI.view='session'; UI.id=s.id; UI.stack=[]; UI.fresh=s.id; render(); window.scrollTo(0,0); }
 function mFinishSheet(){ const r=MITO.run; const n=r.recs.filter(s=>s.endT).length;
-  openSheet(`<h2>Завершить тренировку?</h2><p class="muted">${r.done?'':'Тренировка ещё не дошла до конца. '}${n?`Выполнено подходов: ${n}.`:''} ${r.type==='A'||r.type==='B'?'Засчитанная тренировка продвигает неделю протокола.':''}</p>
-  <div class="stack"><button class="btn primary wide" data-a="mSave" data-c="1">${r.type==='A'||r.type==='B'?'Сохранить и засчитать':'Сохранить'}</button>${r.type==='A'||r.type==='B'?'<button class="btn wide" data-a="mSave" data-c="0">Сохранить без зачёта</button>':''}<button class="btn wide ghost danger" data-a="mDiscard">Не сохранять</button><button class="btn wide" data-a="closeSheet">Продолжить тренировку</button></div>`); }
-function mTestSheet(){ openSheet(`<h2>Тесты</h2><p class="muted">Делайте в одинаковых условиях: то же время дня, не после тяжёлой тренировки. Все три теста — около 45 минут вместе с разминкой.</p>
-  <label class="check"><input type="checkbox" id="tFix" checked> Тест 1 · 10 минут на пульсе ${mPct(mp(),70)}–${mPct(mp(),75)}: средние ватты</label>
-  <label class="check"><input type="checkbox" id="tRsa" checked> Тест 2 · 8 спринтов по 8 с, старт каждую минуту: падение мощности</label>
-  <label class="check"><input type="checkbox" id="tMax" checked> Тест 3 · 5 минут на максимум: ватты или калории и реальный пик пульса</label>
+  const counted=mIsCounted(r.type), save=(count,label,primary)=>`<button class="btn wide${primary?' primary':''}" data-a="mSave" data-c="${count}">${label}</button>`;
+  const actions=counted?(r.done?save(1,'Сохранить и засчитать',true)+save(0,'Сохранить без зачёта',false)
+    :save(0,'Сохранить без зачёта',true)+save(1,'Сохранить и засчитать',false)):save(0,'Сохранить',true);
+  openSheet(`<h2>Завершить тренировку?</h2><p class="muted">${r.done?'':'Тренировка ещё не дошла до конца. '}${n?`Выполнено подходов: ${n}.`:''} ${counted?'Засчитанная тренировка продвигает неделю протокола.':''}</p>
+  <div class="stack">${actions}<button class="btn wide ghost danger" data-a="mDiscard">Не сохранять</button><button class="btn wide" data-a="closeSheet">Вернуться к таймеру</button></div>`); }
+function mTestSheet(){ const p=mp(), gym=gymOf(S.gymId);
+  openSheet(`<h2>Тесты</h2><p class="muted">Выберите один тест на сегодня. Повторяйте его на том же аэробайке в схожих условиях, после восстановления.</p>
+  ${Object.entries(M_TEST_NAMES).map(([kind,name])=>`<label class="check"><input type="radio" name="mTestKind" data-f="mTestKind" value="${kind}" ${kind==='fix'?'checked':''}> ${name}</label>`).join('')}
+  <label class="field"><span>Название аэробайка для сравнения</span><input class="in" id="tBike" value="${esc(p.testBike||gym.name)}" maxlength="60"></label>
+  <div id="tPower" hidden><label class="field"><span>Какие ватты показывает консоль в спринте</span><select class="in" id="tMetric"><option value="">Выберите показатель</option>${Object.entries(M_POWER_TYPES).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label></div>
+  <p class="muted">Спринтерский и пятиминутный тесты — тяжёлая нагрузка. Тесты можно пропустить.</p>
   <div class="btns"><button class="btn" data-a="closeSheet">Отмена</button><button class="btn primary" data-a="mTestGo">Начать</button></div>`); }
 
 /* views */
 function mWeekState(p){ const P=p.plan; if(p.week>P.length) return null; return P[p.week-1]; }
 function mBDesc(b){ return b.type==='z2'?`Зона 2 · ${b.min} мин`:`${b.reps} × ${b.work} мин · 85–90%, отдых ${b.rest} мин`; }
 function viewMito(){ if(MITO.run) return viewMitoRun();
-  const p=mp(), P=p.plan, w=mWeekState(p), hist=fin().filter(s=>s.kind==='mito'&&s.profileId===p.id), tests=hist.filter(s=>s.type==='T');
+  const p=mp(), P=p.plan, w=mWeekState(p), hist=fin().filter(s=>s.kind==='mito'&&s.profileId===p.id);
   let b=`<div class="chips">${S.mito.profiles.map(x=>`<button class="chip ${x.id===p.id?'on':''}" data-a="mProf" data-id="${x.id}">${esc(x.name)}</button>`).join('')}<button class="chip" data-a="mNew">+ Профиль</button></div>`;
-  b+=`<section class="card"><div class="row"><div class="grow"><div class="lbl">${esc(p.name)} · ${p.age} ${plural(p.age,'год','года','лет')}</div><div style="font-weight:600">ЧСС макс. ${mHrMax(p)} ${p.hrMax?'<span class="badge good">замер</span>':'<span class="badge">формула ±10</span>'}</div><div class="muted" style="font-size:14px">Зона 2: ${mPct(p,65)}–${mPct(p,75)} · интервалы ${mPct(p,85)}–${mPct(p,90)} · стоп в паузе > ${mPct(p,p.hrStop)}</div></div><button class="btn sm" data-a="go" data-v="mitoProf" data-id="${p.id}">Изменить</button></div></section>`;
-  const tg=mTargets(p), adv=mAdvice(p);
-  if(adv) b+=`<section class="card" style="background:var(--bad-soft)"><div class="lbl">Подсказка по объёму</div><p>Тесты ${dfmt(adv.s.start,{day:'numeric',month:'long'})} не лучше предыдущих.${adv.rep?` Рекомендуем не повышать объём, а повторить <b>неделю ${adv.rep}</b>.`:''} Сначала проверьте сон и нагрузку BJJ.${adv.end?' Цикл закончен: перед новым добавьте аэробный объём, а не спринты.':''}</p>
-    <div class="btns">${adv.rep?`<button class="btn primary" data-a="mAdvRep" data-id="${adv.s.id}" data-w="${adv.rep}">Повторить неделю ${adv.rep}</button>`:''}<button class="btn" data-a="mAdvKeep" data-id="${adv.s.id}">${adv.rep?'Идти дальше':'Понятно'}</button></div></section>`;
-  if(tg.sprintW||tg.z2W) b+=`<section class="card"><div class="lbl">Уровни из тестов</div><div class="plan-l">${tg.sprintW?`<div><span>Спринты A: не ниже</span><b>${tg.sprintW} Вт</b></div>`:''}${tg.z2W?`<div><span>Зона 2: ориентир</span><b>≈ ${tg.z2W} Вт${tg.z2Hr?' при '+tg.z2Hr:''}</b></div>`:''}</div><p class="muted" style="font-size:13px">Спринты — 90% от лучшего спринта в тесте 2, зона 2 — ватты из теста 1. Обновляются после каждого теста. Главным для зоны 2 остаётся пульс.</p></section>`;
-  if(!tests.length) b+=`<div class="banner"><div class="grow"><b>Начните с тестов (неделя 0).</b> Без них не видно, растёт ли результат. Тест 3 заодно покажет ваш реальный максимальный пульс.</div><button class="btn primary sm" data-a="mTests">Тесты</button></div>`;
-  if(!w) b+=`<section class="next"><div><div class="lbl">Протокол</div><h2>Цикл завершён</h2><p class="muted" style="font-size:14px">Если тесты улучшились — поддержка: 1 спринт-сессия и 1 аэробная в неделю. Если нет — сначала сон и нагрузка BJJ, потом больше аэробного объёма.</p></div><div class="btns"><button class="btn" data-a="mStart" data-t="A">Спринты</button><button class="btn" data-a="mStart" data-t="B">Аэробная</button></div><button class="btn primary wide" data-a="mNewCycle">Начать новый цикл</button></section>`;
+  b+=`<section class="card"><div class="row"><div class="grow"><div class="lbl">${esc(p.name)} · ${p.age} ${plural(p.age,'год','года','лет')}</div><div style="font-weight:600">ЧСС макс. ${mHrMax(p)} <span class="badge">${p.hrMax?'задана в профиле':'оценка по возрасту'}</span></div><div class="muted" style="font-size:14px">Зона 2: ${mPct(p,65)}–${mPct(p,75)} · интервалы: ${mPct(p,85)}–${mPct(p,90)}</div></div><button class="btn sm" data-a="go" data-v="mitoProf" data-id="${p.id}">Изменить</button></div></section>`;
+  if(!w) b+=`<section class="next"><div><div class="lbl">Протокол</div><h2>Цикл завершён</h2><p class="muted" style="font-size:14px">Поддерживайте спокойную аэробную работу. Вторую сессию выбирайте с учётом нагрузки на ковре и восстановления.</p></div><div class="btns"><button class="btn" data-a="mStart" data-t="A">Спринты</button><button class="btn" data-a="mStart" data-t="I">Интервалы 4 × 4</button><button class="btn" data-a="mStart" data-t="B">Аэробная</button></div><button class="btn primary wide" data-a="mNewCycle">Начать новый цикл</button></section>`;
   else { const ok=(n,need)=>p.mode==='count'?`<span class="badge ${n>=need?'good':''}">${n} из ${need}</span>`:'';
+    const aDone=p.mode==='count'&&p.doneA>=p.nA;
     b+=`<section class="next"><div><div class="lbl">Неделя ${p.week} из ${P.length}${w.deload?' · разгрузка':''}${w.tests?' · тесты':''}</div>
-    <div class="plan-l"><div><span><b style="font-family:var(--f-body);font-size:15px">A</b> Спринты ${ok(p.doneA||0,p.nA)}</span><b>${w.a.series} × ${w.a.sets} × ${w.a.work} с</b></div><div><span>отдых между подходами / сериями</span><b>${w.a.rest} с / ${fmtSec(p.between)}</b></div>
+    <div class="plan-l"><div><span><b style="font-family:var(--f-body);font-size:15px">A</b> Интенсивная ${ok(p.doneA||0,p.nA)}</span><b>${w.a.series} × ${w.a.sets} × ${w.a.work} с</b></div><div><span>отдых между подходами / сериями</span><b>${w.a.rest} с / ${fmtSec(p.between)}</b></div>
     <div><span><b style="font-family:var(--f-body);font-size:15px">B</b> Аэробная ${ok(p.doneB||0,p.nB)}</span><b>${mBDesc(w.b)}</b></div></div></div>
     ${HR.state==='on'?'':'<button class="btn wide" data-a="hrConnect">♥ Подключить Polar H9</button>'}
-    <div class="btns"><button class="btn primary big" data-a="mStart" data-t="A">Спринты A</button><button class="btn primary big" data-a="mStart" data-t="B">Аэробная B</button></div>
+    <div class="btns"><button class="btn big" data-a="mStart" data-t="A" ${aDone?'disabled':''}>Спринты A</button><button class="btn primary big" data-a="mStart" data-t="B">Аэробная B</button></div>
+    ${w.b.type==='z2'?`<button class="btn wide outline" data-a="mStart" data-t="I" ${aDone?'disabled':''}>4 × 4 мин вместо спринтов A</button>`:'<p class="muted" style="font-size:13px">В вашем плане B тоже интервальная. Учитывайте обе нагрузки при планировании спаррингов.</p>'}
     ${w.tests?'<button class="btn wide outline" data-a="mTests">Тесты этой недели</button>':''}
-    ${w.se?'<button class="btn wide" data-a="mStart" data-t="SE">Скоростная выносливость 4 × 20 с</button><p class="muted" style="font-size:13px">По желанию и только если на этой неделе спарринги лёгкие.</p>':''}</section>`; }
+    ${w.se?'<button class="btn wide" data-a="mStart" data-t="SE">Скоростная выносливость 4 × 20 с</button><p class="muted" style="font-size:13px">Дополнительный вариант из вашей таблицы. Учитывайте его в числе тяжёлых тренировок.</p>':''}</section>`; }
   b+=`<section class="card"><div class="row"><div class="lbl grow">Неделя протокола</div><button class="btn sm ghost" data-a="go" data-v="mitoPlan" data-id="${p.id}">Таблица</button></div><div class="chips">${P.map((x,i)=>`<button class="chip ${p.week===i+1?'on':''}" data-a="mWeek" data-i="${i+1}">${i+1}${x.deload?' р':''}</button>`).join('')}</div>
-    <p class="muted" style="font-size:13px">${p.mode==='count'?`Неделя сменится, когда будут засчитаны ${p.nA} ${plural(p.nA,'спринт-сессия','спринт-сессии','спринт-сессий')} и ${p.nB} ${plural(p.nB,'аэробная','аэробные','аэробных')}. Неделю можно выбрать вручную.`:'Неделю выбираете вручную.'} «р» — разгрузка.</p></section>`;
-  b+=mMarkers(p,hist);
-  if(hist.length) b+=`<section class="card"><div class="lbl">Тренировки профиля</div><div class="list">${[...hist].reverse().slice(0,15).map(s=>`<button class="li" data-a="go" data-v="session" data-id="${s.id}"><div class="grow"><div class="t">${s.v===2?MTYPES[s.type]:'Спринты (старый протокол)'} · ${dfmt(s.start,{weekday:'short',day:'numeric',month:'short'})}</div><div class="s">неделя ${s.week} · ${esc(s.desc||'')}${s.v===2&&!s.counted&&(s.type==='A'||s.type==='B')?' · не засчитана':''}</div></div><span class="chev">${IC.chev}</span></button>`).join('')}</div></section>`;
+    <p class="muted" style="font-size:13px">${p.mode==='count'?`Для следующей недели засчитайте A: ${p.nA} и B: ${p.nB}. Неделю можно выбрать вручную.`:'Неделю выбираете вручную.'} «р» — разгрузка.</p></section>`;
+  b+=mMarkers(hist);
+  if(hist.length) b+=`<section class="card"><div class="lbl">Тренировки профиля</div><div class="list">${[...hist].reverse().slice(0,15).map(s=>`<button class="li" data-a="go" data-v="session" data-id="${s.id}"><div class="grow"><div class="t">${s.v===2?MTYPES[s.type]:'Спринты (старый протокол)'} · ${dfmt(s.start,{weekday:'short',day:'numeric',month:'short'})}</div><div class="s">неделя ${s.week} · ${esc(s.desc||'')}${s.v===2&&!s.counted&&mIsCounted(s.type)?' · не засчитана':''}</div></div><span class="chev">${IC.chev}</span></button>`).join('')}</div></section>`;
   b+=`<button class="btn wide" data-a="go" data-v="mitoGuide">Руководство по методике</button>`;
   return {head:hdr('Митохондрии',{back:true,sub:'протокол на аэробайке'}),body:b}; }
-function mMarkers(p,hist){ const T=hist.filter(s=>s.type==='T'); let b=`<section class="card"><div class="lbl">Маркеры роста · тесты</div>`;
-  if(!T.length) return b+`<p class="muted">Появятся после первых тестов. Повторяйте их на 4-й и 8-й неделе.</p></section>`;
-  b+=`<div class="tbl-wrap"><table><tr><th>Дата</th><th>Ватты на пульсе</th><th>Спринты: ср. / падение</th><th>5 мин</th></tr>${T.map(s=>{ const r=s.res||{}; return `<tr><td>${dfmt(s.start)}</td><td class="num">${r.fixW?r.fixW+' Вт':'—'}${r.fixHr?` <span class="muted">@${r.fixHr}</span>`:''}</td><td class="num">${r.rsaMean?r.rsaMean+' Вт / '+fmt(r.rsaDec,1)+'%':'—'}</td><td class="num">${r.maxW?r.maxW+' Вт':r.maxCal?r.maxCal+' ккал':'—'}</td></tr>`; }).join('')}</table></div>`;
-  const fx=T.filter(s=>s.res&&s.res.fixW); if(fx.length>=2) b+=`<div class="lbl" style="margin-top:6px">Ватты на одном и том же пульсе</div>${lineChart(fx.map(s=>({x:dfmt(s.start),y:s.res.fixW})),'Вт')}`;
-  b+=`<p class="muted" style="font-size:13px">Растут ватты на том же пульсе, падение мощности в спринтах уменьшается, результат 5 минут растёт — значит, адаптация идёт. Если 2–3 недели всё стоит — проверьте сон и нагрузку BJJ, потом добавляйте аэробный объём.</p></section>`;
+function mMarkers(hist){ const T=hist.filter(s=>s.type==='T'); let b=`<section class="card"><div class="row"><div class="lbl grow">Результаты тестов</div><button class="btn sm" data-a="mTests">Выбрать тест</button></div>`;
+  if(!T.length) return b+`<p class="muted">Можно начать с 10 минут на заданном пульсе и повторить в разгрузочную неделю.</p></section>`;
+  b+=`<div class="tbl-wrap"><table><tr><th>Дата</th><th>Ватты на пульсе</th><th>Спринты: ср. / падение</th><th>5 мин</th></tr>${T.map(s=>{ const r=s.res||{}, rsa=mRsaResult(s.recs||[]);
+    const stats=s.test?.complete===false?null:rsa.stats;
+    return `<tr><td>${dfmt(s.start)}</td><td class="num">${r.fixW?r.fixW+' Вт':'—'}${r.fixHr?` <span class="muted">@${r.fixHr}</span>`:''}</td><td class="num">${stats?stats.rsaMean+' Вт / '+fmt(stats.rsaDec,1)+'%':rsa.count||s.test?.kind==='rsa'?`${rsa.count} из ${M_RSA_COUNT}`:'—'}</td><td class="num">${r.maxW?r.maxW+' Вт':r.maxCal?r.maxCal+' ккал':'—'}</td></tr>`; }).join('')}</table></div>`;
+  b+=`<p class="muted" style="font-size:13px">Сравнение доступно в записи теста. Оценивайте серию сопоставимых попыток.</p></section>`;
   return b; }
-function viewMitoRun(){ const r=MITO.run, s=mStep(), nx=r.steps[r.idx+1], ls=[...r.recs].reverse().find(x=>x.endT);
-  const cls=r.done?'done':r.tr?(r.tr.k==='wait'?'wait':'ready'):s.ph==='steady'?('steady '+(r.zs&&r.zs.out||'in')):s.ph;
-  const lbl=r.done?'Тренировка завершена':r.tr?(r.tr.k==='wait'?`Ждём пульс ≤ ${r.recHi}`:'Приготовиться'):s.lbl;
-  const hint=r.done||r.tr?'':s.ph==='steady'&&s.zone?`Держите пульс ${s.zone[0]}–${s.zone[1]}${r.zs&&r.zs.out==='hi'?' · снизьте темп':r.zs&&r.zs.out==='lo'?' · прибавьте':''}`:(s.hint||'');
+function viewMitoRun(){ const r=MITO.run, s=mStep(), ls=[...r.recs].reverse().find(x=>x.endT);
+  const blocked=r.tr?.k==='stop';
+  const zoneState=s?.easy&&r.zs?.out==='lo'?'in':r.zs?.out||'in';
+  const cls=r.done?'done':r.tr?(r.tr.k==='ready'?'ready':'wait'):s.ph==='steady'?'steady '+zoneState:s.ph;
+  const lbl=r.done?'Тренировка завершена':blocked?'Пауза по пульсу':r.tr?(r.tr.k==='wait'?`Ждём пульс ≤ ${r.recHi}`:'Приготовиться'):s.lbl;
+  const hint=r.done||r.tr?'':s.hint||'';
   let b=`<div class="mph ${cls}"><div class="mlbl">${esc(lbl)}${r.paused!=null?' · пауза':''}</div>${hint?`<div class="mhint">${esc(hint)}</div>`:''}<div class="mbig num" id="mBig">${mBigTxt()}</div><div class="mprog">${mProgTxt()}</div></div>`;
-  const zoneTile=s&&s.ph==='steady'&&s.zone?`<div><span>Цель${s.lbl==='Зона 2'&&r.tg&&r.tg.z2W?' · ≈'+r.tg.z2W+' Вт':''}</span><b class="num">${s.zone[0]}–${s.zone[1]}</b></div>`:(r.type==='A'||r.type==='SE')?`<div><span>Стоп в паузе</span><b class="num">&gt; ${r.hrStop}</b></div>`:`<div><span>Пик</span><b class="num">${r.s.length?Math.max(...r.s.map(x=>x[1])):'—'}</b></div>`;
-  b+=`<div class="mhr"><div><span>Пульс</span><b class="num" id="mHrv" style="color:${mHrColor()}">${hrFresh()?HR.bpm:'—'}</b></div>${zoneTile}<div><span>ЧСС макс.</span><b class="num">${r.hrMax}</b></div></div>`;
+  const zoneTile=s?.zone?`<div><span>${s.test==='fix'?'Целевой пульс':'Ориентир'}</span><b class="num">${s.zone[0]}–${s.zone[1]}</b></div>`:mCanFlagHr(r.type)?`<div><span>Порог паузы</span><b class="num">&gt; ${r.hrStop}</b></div>`:`<div><span>Пик сессии</span><b class="num">${r.s.length?Math.max(...r.s.map(x=>x[1])):'—'}</b></div>`;
+  b+=`<div class="mhr"><div><span>Пульс</span><b class="num" id="mHrv" style="color:${mHrColor()}">${hrFresh()?HR.bpm:'—'}</b></div>${zoneTile}<div><span>ЧСС макс. профиля</span><b class="num">${r.hrMax}</b></div></div>`;
   if(HR.state!=='on') b+=`<button class="btn wide" data-a="hrConnect">♥ Подключить Polar H9</button>`;
   if(r.recs.length) b+=`<div class="last" id="mLast" style="padding:0 4px">${mLastTxt()}</div>`;
-  if(r.warnStop&&!r.done) b+=`<div class="banner" style="background:var(--bad-soft)"><div class="grow">В конце паузы пульс был ${r.warnStop} — выше ${r.hrStop}. Разумно закончить тренировку.</div><button class="btn sm" data-a="mFinish">Закончить</button></div>`;
-  const dp=!r.done&&mDropPct(); if(dp&&mSeriesLeft()) b+=`<div class="banner" style="background:var(--bad-soft)"><div class="grow">Мощность упала на ${dp}% от лучшего подхода серии. Серию пора закончить.</div><button class="btn sm" data-a="mEndSeries">Закончить серию</button></div>`;
-  if(!r.done) b+=`<div class="tmctl"><button class="go" data-a="${r.paused!=null?'mResume':'mPause'}">${r.paused!=null?'Продолжить':'Пауза'}</button><button data-a="mSkip">${s&&s.ph==='work'&&!r.tr?'Закончить подход':'Дальше'}</button><button data-a="mMute">${r.muted?'Звук выкл':'Звук вкл'}</button></div>`;
+  if(blocked) b+=`<section class="card" style="background:var(--bad-soft)"><p>Пульс ${r.warnStop} превысил заданный порог ${r.hrStop}. Можно закончить сессию. Продолжайте только после восстановления, при свежем показании ≤ ${mResumeHrLimit(r)}.</p><div class="btns"><button class="btn primary" data-a="mFinish">Закончить</button><button class="btn" id="mHrResume" data-a="mHrResume" ${mMayResumeHr(r)?'':'disabled'}>Продолжить</button></div></section>`;
+  const dp=!r.done&&!blocked&&mDropPct(); if(dp&&mSeriesLeft()) b+=`<div class="banner" style="background:var(--bad-soft)"><div class="grow">Мощность упала на ${dp}% от лучшего подхода серии. Сократите серию, если качество работы падает.</div><button class="btn sm" data-a="mEndSeries">Закончить серию</button></div>`;
+  if(!r.done&&!blocked) b+=`<div class="tmctl"><button class="go" data-a="${r.paused!=null?'mResume':'mPause'}">${r.paused!=null?'Продолжить':'Пауза'}</button><button data-a="mSkip">${s&&s.ph==='work'&&!r.tr?'Закончить подход':'Дальше'}</button><button data-a="mMute">${r.muted?'Звук выкл':'Звук вкл'}</button></div>`;
   if(ls&&!(s&&s.ph==='work'&&!r.tr)&&!r.done) b+=mRecCard(ls,r);
   if(r.type==='T') b+=mTestCard(r);
   if(r.done){ const n=r.recs.filter(x=>x.endT); const ws=n.map(x=>x.w).filter(x=>x);
     b+=`<div class="tiles"><div class="tile"><b>${durTxt(r.doneAt)}</b><span>длительность</span></div><div class="tile"><b>${n.length||'—'}</b><span>подходов</span></div><div class="tile"><b>${ws.length?Math.round(mAvg(ws)):r.zn?Math.round(100*(r.zt||0)/r.zn)+'%':'—'}</b><span>${ws.length?'средние ватты':r.zn?'времени в зоне':'ватты не вписаны'}</span></div></div>`;
     if(n.length&&r.type!=='T') b+=`<section class="card"><div class="lbl">Ватты по подходам (по желанию)</div><div class="wgrid">${n.map((x,i)=>`<label class="field"><span>${x.se}.${x.n}</span><input class="in pin" id="mw${i}" data-f="mWi" data-i="${r.recs.indexOf(x)}" inputmode="numeric" value="${x.w??''}" placeholder="—"></label>`).join('')}</div></section>`;
-    const p=S.mito.profiles.find(x=>x.id===r.pid);
-    if(r.res.maxHr&&p&&r.res.maxHr>(p.hrMax||0)&&r.res.maxHr!==mHrMax(p)) b+=`<div class="banner"><div class="grow">Пик пульса в тесте 5 минут: <b>${r.res.maxHr}</b>. Сейчас в профиле ${mHrMax(p)}${p.hrMax?'':' по формуле'}. Записывайте, если выложились в тесте полностью.</div><button class="btn primary sm" data-a="mSetMax">Записать ${r.res.maxHr}</button></div>`;
-    b+=`<div class="stack">${r.type==='A'||r.type==='B'?'<button class="btn primary big wide" data-a="mSave" data-c="1">Сохранить и засчитать</button><button class="btn wide" data-a="mSave" data-c="0">Сохранить без зачёта</button>':'<button class="btn primary big wide" data-a="mSave" data-c="1">Сохранить</button>'}<button class="btn ghost danger" data-a="mDiscard">Не сохранять</button></div>`; }
+    b+=`<div class="stack">${mIsCounted(r.type)?'<button class="btn primary big wide" data-a="mSave" data-c="1">Сохранить и засчитать</button><button class="btn wide" data-a="mSave" data-c="0">Сохранить без зачёта</button>':'<button class="btn primary big wide" data-a="mSave" data-c="0">Сохранить</button>'}<button class="btn ghost danger" data-a="mDiscard">Не сохранять</button></div>`; }
   return {head:hdr(r.pname,{sub:`<span>${MTYPES[r.type]} · неделя ${r.week}</span><span id="mTot" class="num">${fmtDur(r.done?r.doneAt:Date.now()-r.start)}</span>`,right:r.done?'':'<button class="btn primary sm" data-a="mFinish">Завершить</button>'}),body:b}; }
-function mRecCard(ls,r){ const tg=r.tg&&r.tg.sprintW&&r.type==='A'&&!ls.test?r.tg.sprintW:null; const tgLine=tg?`<p style="font-size:14px">${ls.w==null?`Цель из теста: не ниже <b>${tg} Вт</b> (90% от лучшего спринта ${r.tg.rsaBest} Вт).`:ls.w>=tg?`<span class="badge good">уровень держите</span> ${ls.w} Вт из цели ≥ ${tg}`:`<span class="badge bad">ниже цели</span> ${ls.w} Вт при цели ≥ ${tg}. Если это не первый подход — возможно, пора заканчивать серию.`}</p>`:''; return `<section class="card"><div class="lbl">${ls.test==='rsa'?'Спринт '+ls.n:'Подход '+ls.se+'.'+ls.n} · ватты с экрана аэробайка</div>
-  ${tgLine}<div class="row"><div class="grow">Ватты ${ls.test==='rsa'?'':'<span class="muted">(по желанию)</span>'}</div><div class="stp" style="width:170px;height:48px"><button data-a="mW" data-d="-10" aria-label="Меньше">−</button><input id="mWin" data-f="mWin" inputmode="numeric" value="${ls.w??''}" placeholder="—" aria-label="Ватты"><button data-a="mW" data-d="10" aria-label="Больше">+</button></div></div>
-  ${r.type==='A'?`<p class="muted" style="font-size:13px">По ваттам программа следит за падением мощности: больше ${r.pDrop}% от лучшего подхода серии — серию пора заканчивать.</p><button class="btn wide ${ls.burn?'danger outline':''}" data-a="mBurn">${ls.burn?'Отмечено: жжение к концу подхода':'Было жжение к концу подхода'}</button>${ls.burn?'<p class="muted" style="font-size:13px">Если жжёт уже к 10-й секунде — сократите подход до 8 с, мощность не снижайте.</p>':''}`:''}</section>`; }
+function mRecCard(ls,r){ const metric=M_POWER_TYPES[r.test?.metric]||'Ватты';
+  return `<section class="card"><div class="lbl">${ls.test==='rsa'?'Спринт '+ls.n:'Подход '+ls.se+'.'+ls.n}</div>
+  <label class="field"><span>${metric}${ls.test==='rsa'?'':' с консоли (по желанию)'}</span><input class="in" id="mWin" data-f="mWin" data-i="${r.recs.indexOf(ls)}" inputmode="numeric" value="${ls.w??''}" placeholder="—"></label>
+  ${r.type==='A'?`<p class="muted" style="font-size:13px">Записывайте один и тот же показатель мощности. Падение от ${r.pDrop}% — подсказка сократить серию.</p><button class="btn wide ${ls.burn?'outline':''}" data-a="mBurn" aria-pressed="${!!ls.burn}">Жжение к концу подхода</button>`:''}</section>`; }
+function mRsaSummary(r){
+  const {count,stats}=mRsaResult(r.recs.filter(x=>x.endT));
+  return stats&&!r.testInterrupted
+    ?`<p>Лучший ${stats.rsaBest} Вт · средний ${stats.rsaMean} Вт · падение <b>${fmt(stats.rsaDec,1)}%</b></p>`
+    :`<p class="muted">Записано ${count} из ${M_RSA_COUNT} спринтов.${count<M_RSA_COUNT?' Для сравнения нужна полная серия.':''}</p>`;
+}
 function mTestCard(r){ const doneIdx=t=>{ const i=r.steps.findIndex(s=>s.test===t); return i>=0&&(r.done||r.idx>i); }; let f='';
   if(doneIdx('fix')) f+=`<label class="field"><span>Тест 1: средние ватты за последние 5 минут${r.res.fixN?` (средний пульс ${Math.round(r.res.fixSum/r.res.fixN)})`:''}</span><input class="in" id="tr_fixW" data-f="mRes" data-k="fixW" inputmode="numeric" value="${r.res.fixW??''}"></label>`;
-  if(r.steps.some(s=>s.test==='rsa')&&(r.done||r.recs.some(x=>x.test==='rsa'&&x.endT))){ const rs=r.recs.filter(x=>x.test==='rsa'&&x.w); if(rs.length>=2){ const best=Math.max(...rs.map(x=>x.w)), mean=mAvg(rs.map(x=>x.w)); f+=`<p>Тест 2: лучший ${best} Вт · средний ${Math.round(mean)} Вт · падение <b>${fmt((1-mean/best)*100,1)}%</b></p>`; } else f+=`<p class="muted">Тест 2: впишите ватты каждого спринта в паузе.</p>`; }
-  if(doneIdx('max')) f+=`<div class="fgrid"><label class="field"><span>Тест 3: ватты</span><input class="in" id="tr_maxW" data-f="mRes" data-k="maxW" inputmode="numeric" value="${r.res.maxW??''}"></label><label class="field"><span>Тест 3: калории</span><input class="in" id="tr_maxCal" data-f="mRes" data-k="maxCal" inputmode="numeric" value="${r.res.maxCal??''}"></label></div>${r.res.maxHr?`<p class="muted">Пик пульса в тесте: ${r.res.maxHr}</p>`:''}`;
-  return f?`<section class="card"><div class="lbl">Результаты тестов</div>${f}</section>`:''; }
+  if(r.steps.some(s=>s.test==='rsa')&&(r.done||r.recs.some(x=>x.test==='rsa'&&x.endT))){
+    f+=`<div id="mRsaSummary">${mRsaSummary(r)}</div>`;
+    if(r.done) f+=`<div class="wgrid">${r.recs.filter(x=>x.test==='rsa'&&x.endT).map(x=>`<label class="field"><span>Спринт ${x.n}</span><input class="in pin" data-f="mWi" data-i="${r.recs.indexOf(x)}" inputmode="numeric" value="${x.w??''}" placeholder="—"></label>`).join('')}</div>`;
+  }
+  if(doneIdx('max')) f+=`<div class="fgrid"><label class="field"><span>Средние ватты за 5 минут</span><input class="in" id="tr_maxW" data-f="mRes" data-k="maxW" inputmode="numeric" value="${r.res.maxW??''}"></label><label class="field"><span>Калории за 5 минут</span><input class="in" id="tr_maxCal" data-f="mRes" data-k="maxCal" inputmode="numeric" value="${r.res.maxCal??''}"></label></div>${r.res.maxHr?`<p class="muted">Пик пульса в тесте: ${r.res.maxHr}</p>`:''}`;
+  if(f&&r.testInterrupted) f+='<p class="muted">Тест прерывался. Показания можно сохранить; они не участвуют в сравнении.</p>';
+  return f?`<section class="card"><div class="lbl">Результат теста</div>${f}</section>`:''; }
+function mTestComparison(s){
+  if(!s.test) return '<p class="muted">Старая запись. Условия замера не зафиксированы для сравнения.</p>';
+  if(!s.test.complete) return '<p class="muted">Тест неполный. Показания сохранены в истории.</p>';
+  const T=mTests(s.profileId), i=T.findIndex(x=>x.id===s.id);
+  const prev=i>0?T.slice(0,i).reverse().find(x=>mSameTest(x,s)):null;
+  const delta=prev?mCompare(prev,s):null;
+  if(!delta?.rows.length) return `<p class="muted">${delta?.reason?esc(delta.reason):'Для сравнения нужна ещё одна полная попытка на том же аэробайке с тем же показателем.'}</p>`;
+  return `<section class="card"><div class="lbl">Сравнение с ${dfmt(prev.start,{day:'numeric',month:'long'})}</div><div class="plan-l">${delta.rows.map(x=>`<div><span>${x.label}</span><b>${fmt(x.x,1)} → ${fmt(x.y,1)} ${x.unit}</b></div>`).join('')}</div></section>`;
+}
 function viewMitoSession(s){ if(s.v!==2) return viewMitoLegacy(s); const recs=s.recs||[], res=s.res||{}; const ws=recs.map(x=>x.w).filter(x=>x);
-  let b=UI.fresh===s.id?`<div class="banner"><div class="grow"><b>Тренировка сохранена.</b> ${s.type==='A'||s.type==='B'?(s.counted?'Засчитана в неделю протокола.':'Не засчитана в неделю.'):''}</div></div>`:'';
+  let b=UI.fresh===s.id?`<div class="banner"><div class="grow"><b>Тренировка сохранена.</b> ${mIsCounted(s.type)?(s.counted?'Засчитана в неделю протокола.':'Не засчитана в неделю.'):''}</div></div>`:'';
   b+=`<p class="muted" style="font-size:14px">Неделя ${s.week}${s.deload?' (разгрузка)':''} · ${esc(s.desc||'')} · ${durTxt(s.end-s.start)}</p>`;
-  if(s.type==='T') b+=`<div class="tiles"><div class="tile"><b>${res.fixW?res.fixW:'—'}</b><span>Вт на пульсе ${res.fixHr||''}</span></div><div class="tile"><b>${res.rsaDec!=null?fmt(res.rsaDec,1)+'%':'—'}</b><span>падение в спринтах${res.rsaMean?', ср. '+res.rsaMean+' Вт':''}</span></div><div class="tile"><b>${res.maxW?res.maxW+' Вт':res.maxCal?res.maxCal+' ккал':'—'}</b><span>5 минут${res.maxHr?', пик '+res.maxHr:''}</span></div></div>`;
-  else if(s.type==='B') b+=`<div class="tiles"><div class="tile"><b>${durTxt(s.end-s.start)}</b><span>длительность</span></div><div class="tile"><b>${s.zonePct!=null?s.zonePct+'%':'—'}</b><span>времени в целевой зоне</span></div><div class="tile"><b>${s.hr?s.hr.avg:'—'}</b><span>средний пульс</span></div></div>`;
+  if(s.type==='T'){
+    const rsa=mRsaResult(recs), stats=s.test?.complete===false?null:rsa.stats;
+    const items=[];
+    if(res.fixW||res.fixHr||s.test?.kind==='fix') items.push([res.fixW?res.fixW+' Вт':'—',res.fixHr?'Средний пульс '+res.fixHr:'Средний пульс без записи']);
+    if(rsa.count||s.test?.kind==='rsa') items.push([stats?fmt(stats.rsaDec,1)+'%':rsa.count+' из '+M_RSA_COUNT,stats?'Падение · ср. '+stats.rsaMean+' Вт':(M_POWER_TYPES[s.test?.metric]||'Спринты')]);
+    if(res.maxW||res.maxCal||res.maxHr||s.test?.kind==='max') items.push([res.maxW?res.maxW+' Вт':res.maxCal?res.maxCal+' ккал':'—',res.maxHr?'Пик пульса '+res.maxHr:'5 минут']);
+    if(s.test) b+=`<p class="muted">${esc(s.test.bike)}${s.test.metric?' · '+(M_POWER_TYPES[s.test.metric]||''):''}</p>`;
+    if(items.length) b+=`<div class="tiles">${items.map(([value,label])=>`<div class="tile"><b>${value}</b><span>${label}</span></div>`).join('')}</div>`;
+    b+=mTestComparison(s);
+  }
+  else if(s.type==='B'||s.type==='I') b+=`<div class="tiles"><div class="tile"><b>${durTxt(s.end-s.start)}</b><span>длительность</span></div><div class="tile"><b>${s.zonePct!=null?s.zonePct+'%':'—'}</b><span>времени в заданном диапазоне</span></div><div class="tile"><b>${s.hr?s.hr.avg:'—'}</b><span>средний пульс</span></div></div>`;
   else b+=`<div class="tiles"><div class="tile"><b>${recs.length}</b><span>подходов</span></div><div class="tile"><b>${ws.length?Math.round(mAvg(ws)):'—'}</b><span>средние ватты</span></div><div class="tile"><b>${ws.length?Math.max(...ws):'—'}</b><span>лучшие ватты</span></div></div>`;
-  if(s.type==='T'){ const T=mTests(s.profileId), i=T.findIndex(x=>x.id===s.id); if(i>0){ const c=mCompare(T[i-1],s); if(c.cmp) b+=`<section class="card"><div class="lbl">По сравнению с тестом ${dfmt(T[i-1].start,{day:'numeric',month:'long'})}</div>${c.better.length?`<p><span class="badge good">лучше</span> ${c.better.join(', ')}</p>`:''}${c.same.length?`<p><span class="badge">без заметного роста</span> ${c.same.join(', ')}</p>`:''}<p class="muted" style="font-size:13px">«Лучше» — рост от 2% (падение мощности — на 1 пункт меньше).</p></section>`; } }
   if(s.warnStop) b+=`<p class="warn">Пульс в паузе превысил ${s.hrStop}: ${s.warnStop}.</p>`;
   if(s.hr) b+=hrCard(s.hr);
   if(recs.length){ const hasB=recs.some(x=>x.burn);
@@ -918,20 +1028,19 @@ function viewMitoLegacy(s){ const sets=s.sets||[]; const P=s.plan||{};
   return {head:hdr(s.name,{back:true,sub:dfmt(s.start,{weekday:'long',day:'numeric',month:'long'})}),body:b}; }
 function viewMitoProf(){ const p=S.mito.profiles.find(x=>x.id===UI.id)||mp();
   const nf=(k,l,v,ph,mode)=>`<label class="field"><span>${l}</span><input class="in" id="mp_${k}" data-f="mp" data-p="${p.id}" data-k="${k}" inputmode="${mode||'numeric'}" value="${v??''}" placeholder="${ph||''}"></label>`;
-  let b=`<section class="card">${nf('name','Имя',esc(p.name),'','text')}<div class="fgrid">${nf('age','Возраст, лет',p.age)}${nf('hrMax','ЧСС макс. по замеру',p.hrMax,'формула: '+Math.round(208-0.7*p.age))}</div>
-  <p class="muted" style="font-size:13px">Пусто — по формуле Танаки 208 − 0,7 × возраст. Ошибка формулы у конкретного человека ±10–20 ударов, поэтому лучше замер: тест 3 запишет его сам.</p></section>
-  <section class="card"><div class="lbl">Пульс</div><p>Зона 2: <b>${mPct(p,65)}–${mPct(p,75)}</b> · интервалы: <b>${mPct(p,85)}–${mPct(p,90)}</b> · тест на пульсе: <b>${mPct(p,70)}–${mPct(p,75)}</b></p>
-  <div class="fgrid">${nf('hrStop','Стоп-сигнал в конце паузы, % ЧСС макс.',p.hrStop)}${nf('pDrop','Конец серии при падении мощности, %',p.pDrop)}</div>
-  <p class="muted" style="font-size:13px">Если в конце паузы пульс выше ${mPct(p,p.hrStop)} — программа предложит закончить тренировку. Пульс на самом спринте не ограничивается: он отстаёт от нагрузки.</p>
+  let b=`<section class="card">${nf('name','Имя',esc(p.name),'','text')}<div class="fgrid">${nf('age','Возраст, лет',p.age)}${nf('hrMax','ЧСС макс. (если известна)',p.hrMax,'оценка: '+Math.round(208-0.7*p.age))}</div>
+  <p class="muted" style="font-size:13px">При пустом поле используется оценка Танаки 208 − 0,7 × возраст. Пик пятиминутного теста хранится в результате теста.</p></section>
+  <section class="card"><div class="lbl">Ориентиры по пульсу</div><p>Зона 2: <b>${mPct(p,65)}–${mPct(p,75)}</b> · интервалы: <b>${mPct(p,85)}–${mPct(p,90)}</b></p>
+  <div class="fgrid">${nf('hrStop','Порог паузы, % ЧСС макс.',p.hrStop)}${nf('pDrop','Подсказка по падению мощности, %',p.pDrop)}</div>
+  <p class="muted" style="font-size:13px">Если в конце отдыха перед спринтом пульс выше ${mPct(p,p.hrStop)}, таймер ждёт вашего решения. Этот порог нужен для управления таймером.</p>
   <label class="check"><input type="checkbox" id="mp_byHr" data-f="mpc" data-p="${p.id}" data-k="byHr" ${p.byHr?'checked':''}> Дополнительно ждать, пока пульс опустится до ${mPct(p,p.recHi)}, перед подходом</label>
-  <p class="muted" style="font-size:13px">По исследованиям лучше фиксированный отдых по времени: с ожиданием по пульсу отдых плавает, и стимул меняется. Оставьте выключенным, если нет особых причин.</p></section>
+  <p class="muted" style="font-size:13px">Эта настройка продлевает отдых при наличии показаний датчика.</p></section>
   <section class="card"><div class="lbl">Время</div><div class="fgrid">${nf('warm','Разминка, мин',fmt(p.warm/60,1),'','decimal')}${nf('cool','Заминка, мин',fmt(p.cool/60,1),'','decimal')}${nf('between','Между сериями, мин',fmt(p.between/60,1),'','decimal')}</div>
   <p class="muted" style="font-size:13px">Подходы и отдых между ними — по неделям в таблице.</p></section>
   <section class="card"><div class="lbl">Переход на следующую неделю</div><div class="seg"><button class="${p.mode==='count'?'on':''}" data-a="mMode" data-p="${p.id}" data-k="count">По числу тренировок</button><button class="${p.mode==='manual'?'on':''}" data-a="mMode" data-p="${p.id}" data-k="manual">Вручную</button></div>
-  ${p.mode==='count'?['nA','nB'].map(k=>`<div class="row"><div class="grow">${k==='nA'?'Спринт-сессий A в неделю':'Аэробных B в неделю'}</div><div class="stp" style="width:150px;height:44px"><button data-a="mN" data-p="${p.id}" data-k="${k}" data-d="-1" aria-label="Меньше">−</button><input readonly value="${p[k]}" style="font-size:19px" aria-label="${k}"><button data-a="mN" data-p="${p.id}" data-k="${k}" data-d="1" aria-label="Больше">+</button></div></div>`).join(''):''}
-  <p class="muted" style="font-size:13px">${p.age>=45?'Для 45+: 1 спринт-сессия и 1 аэробная, между спринтами 48–72 часа.':'До 45 лет можно 2 спринт-сессии и 1 аэробную, если нагрузка BJJ на неделе не тяжёлая.'}</p></section>
+  ${p.mode==='count'?['nA','nB'].map(k=>`<div class="row"><div class="grow">${k==='nA'?'Интенсивных A в неделю':'Аэробных B в неделю'}</div><div class="stp" style="width:150px;height:44px"><button data-a="mN" data-p="${p.id}" data-k="${k}" data-d="-1" aria-label="Меньше">−</button><input readonly value="${p[k]}" style="font-size:19px" aria-label="${k}"><button data-a="mN" data-p="${p.id}" data-k="${k}" data-d="1" aria-label="Больше">+</button></div></div>`).join(''):''}</section>
   <button class="btn wide" data-a="go" data-v="mitoPlan" data-id="${p.id}">Таблица прогрессии</button>
-  <button class="btn wide" data-a="mPlanAge" data-p="${p.id}">Пересобрать таблицу под возраст ${p.age}</button>
+  <button class="btn wide" data-a="mPlanReset" data-p="${p.id}">Восстановить базовый план</button>
   ${S.mito.profiles.length>1?`<button class="btn ghost danger" data-a="mDelProf" data-p="${p.id}">Удалить профиль</button>`:''}`;
   return {head:hdr(p.name||'Профиль',{back:true}),body:b}; }
 function viewMitoPlan(){ const p=S.mito.profiles.find(x=>x.id===UI.id)||mp();
@@ -942,19 +1051,15 @@ function viewMitoPlan(){ const p=S.mito.profiles.find(x=>x.id===UI.id)||mp();
     <div class="row"><div class="lbl grow">B · аэробная</div><div class="seg" style="width:210px"><button class="${w.b.type==='z2'?'on':''}" data-a="mplB" data-p="${p.id}" data-i="${i}" data-k="z2">Зона 2</button><button class="${w.b.type==='int'?'on':''}" data-a="mplB" data-p="${p.id}" data-i="${i}" data-k="int">4 × 4</button></div></div>
     <div class="plg">${w.b.type==='z2'?inp(i,'b.min',w.b.min,'минут'):inp(i,'b.reps',w.b.reps,'интервалы')+inp(i,'b.work',w.b.work,'работа, мин')+inp(i,'b.rest',w.b.rest,'отдых, мин')}</div>
     <div class="row wrap">${chk(i,'deload','разгрузка',w.deload)}${chk(i,'tests','тесты',w.tests)}${chk(i,'se','скор. выносл.',w.se)}</div></section>`).join('');
-  b+=`<div class="btns"><button class="btn outline" data-a="mplAdd" data-p="${p.id}">${IC.plus} Неделя</button><button class="btn" data-a="mPlanAge" data-p="${p.id}">Как в протоколе</button></div>
-  <p class="muted" style="font-size:14px">Растём объёмом: добавляются подходы и серии, отдых не сокращается. Длительность подхода — 8 с на первых неделях, 10 с с 5-й.</p>`;
+  b+=`<div class="btns"><button class="btn outline" data-a="mplAdd" data-p="${p.id}">${IC.plus} Неделя</button><button class="btn" data-a="mPlanReset" data-p="${p.id}">Базовый план</button></div>
+  <p class="muted" style="font-size:14px">В базовом плане спринты по 8 секунд и отдых по 2 минуты. Добавляйте подходы по мере восстановления. В тяжёлую неделю можно повторить текущую нагрузку.</p>`;
   return {head:hdr('Таблица · '+p.name,{back:true}),body:b}; }
-function mRowRight(s){ if(s.v===2&&(s.type==='B'||(s.type==='T'&&!(s.recs||[]).length))) return durTxt(s.end-s.start); const n=(s.v===2?s.recs:s.sets)||[]; return n.length+' '+plural(n.length,'подход','подхода','подходов'); }
+function mRowRight(s){ if(s.v===2&&(s.type==='B'||s.type==='I'||(s.type==='T'&&!(s.recs||[]).length))) return durTxt(s.end-s.start); const n=(s.v===2?s.recs:s.sets)||[]; return n.length+' '+plural(n.length,'подход','подхода','подходов'); }
 function viewMitoGuide(){ const p=mp(); const sec=(h,t)=>`<section class="card"><h3>${h}</h3>${t}</section>`;
-  const b=sec('Зачем это борцу','<p>Цель — больше митохондрий в мышцах: позже закисляетесь, дольше держите темп, быстрее восстанавливаетесь между взрывными действиями в схватке.</p>')
-  +sec('Что подтверждено наукой','<p>Короткие спринты с длинным отдыхом растят окислительные ферменты и митохондриальные белки — это показано в рандомизированных исследованиях с биопсией. Но почти все они — с усилием на максимум. Для количества митохондрий важен и общий объём работы, поэтому в протоколе есть аэробная сессия.</p><p>Идея Селуянова, что закисление «разрушает митохондрии», в сильной форме не подтверждена: закисляющие 30-секундные спринты тоже растят митохондрии. Разумное ядро остаётся — не перегружаться и давать длинный отдых.</p>')
-  +sec('Сессия A · спринты','<p><b>8–10 с почти на максимум</b> (RPE 9–10), руки и ноги. Отдых <b>фиксированный</b>, 60–90 с лёгкого кручения. Между сериями 5 минут.</p><p>Серия заканчивается, когда мощность упала больше чем на 15% от лучшего подхода серии — впишите ватты с экрана аэробайка, программа подскажет. Если жжёт уже к 10-й секунде — сократите подход до 8 с, а не снижайте мощность.</p>')
-  +sec('Сессия B · аэробная',`<p>Зона 2 (${mPct(p,65)}–${mPct(p,75)}): ровно, можно говорить фразами. На 5-й и 7-й неделе — интервалы 4 × 4 мин на ${mPct(p,85)}–${mPct(p,90)}, отдых 3 мин. Программа даёт сигнал, если пульс вышел из коридора.</p>`)
-  +sec('Пульс',`<p>ЧСС макс. по формуле Танаки 208 − 0,7 × возраст, для ${p.age} лет — ${Math.round(208-0.7*p.age)}. Ошибка у конкретного человека ±10–20 ударов, поэтому лучше замер в тесте 3.</p><p>На 10-секундном спринте пульс не ограничивается: он отстаёт от нагрузки на 10–30 с. Стоп-сигнал: если к концу паузы пульс выше 80% максимума — тренировку лучше закончить.</p>`)
-  +sec('Тесты: неделя 0, 4 и 8','<p>1. 10 минут на пульсе 70–75% — средние ватты за последние 5 минут. 2. 8 спринтов по 8 с со стартом каждую минуту — падение мощности. 3. 5 минут на максимум — ватты или калории и реальный пик пульса.</p><p>Растут ватты на том же пульсе, падение мощности уменьшается — адаптация идёт.</p><p>После тестов программа задаёт уровни: в спринтах — не ниже 90% от лучшего спринта теста 2, в зоне 2 — ватты из теста 1. Если тесты не улучшились, программа предложит повторить предыдущую неделю, а не повышать объём.</p>')
-  +sec('С BJJ',`<p>Не ставить спринты в день тяжёлых спаррингов. ${p.age>=45?'В 45+ — 1 спринт-сессия и 1 аэробная в неделю, между спринтами 48–72 часа.':'До 45 лет — до 2 спринт-сессий и 1 аэробной, если неделя BJJ не тяжёлая.'} Скоростная выносливость 4 × 20 с с 6-й недели — по желанию и только при лёгкой неделе BJJ.</p>`)
-  +sec('Безопасность','<p>Перед циклом в 40+ — ЭКГ, при факторах риска (давление, холестерин, курение, диабет, ранние инфаркты у родных) — нагрузочный тест. Немедленно остановиться: боль или давление в груди, необычная одышка, головокружение, перебои. Не задерживать дыхание на спринте. Не тренироваться больным, после бессонной ночи, в жару без адаптации. Беречь плечи: разминка с 2–3 разгонами.</p>');
+  const b=sec('Сессия A · интенсивная','<p>Начните с 5 спринтов по 8 секунд с отдыхом 2 минуты. Разгоняйтесь быстро и подконтрольно. Если падает мощность, сбивается техника или вы не успеваете восстановить дыхание, сократите серию.</p><p>В лёгкую неделю можно выбрать вместо спринтов 4 интервала по 4 минуты с 3 минутами лёгкого кручения. Набирайте темп плавно.</p>')
+  +sec('Сессия B · спокойная',`<p>Крутите 25–40 минут в темпе, в котором получается говорить полными фразами. ${mPct(p,65)}–${mPct(p,75)} уд/мин — ориентир по пульсу.</p><p>После тяжёлых спаррингов можно оставить только B. Если падают результаты в силовых или ухудшается восстановление, повторите посильную неделю. Спокойная работа и интервалы развивают аэробную выносливость.</p>`)
+  +sec('Пауза по пульсу','<p>Если перед очередным спринтом пульс выше заданного порога, таймер ждёт. Можно закончить сессию. К следующему подходу получится перейти вручную после свежего показания в пределах порога.</p><p>При давлении или боли в груди, необычной одышке, предобмороке или перебоях остановитесь. До максимальных тестов при таких симптомах нужна медицинская оценка. При известном заболевании или высоком сердечно-сосудистом риске обсудите интенсивную нагрузку с врачом.</p>')
+  +sec('Тесты по одному','<p>Повторяйте тест на том же аэробайке после восстановления. Для 10-минутного теста запишите средние ватты за последние 5 минут. Дневник сравнивает их, если средний пульс отличается не больше чем на 2 уд/мин.</p><p>Для спринтерского теста запишите один и тот же вид мощности во всех 8 спринтах. Для пятиминутного теста запишите средние ватты или разницу показаний счётчика калорий за 5 минут. Пик пульса остаётся в записи теста. Оценивайте серию сопоставимых результатов.</p>');
   return {head:hdr('Руководство',{back:true,sub:'митохондрии на аэробайке'}),body:b}; }
 
 /* ---------- rest timer ---------- */
@@ -1633,27 +1738,48 @@ const A={
   mNewCycle:()=>{ const p=mp(); p.week=1; p.doneA=0; p.doneB=0; saveState(); render(); },
   mStart:el=>mStartRun(el.dataset.t),
   mTests:()=>mTestSheet(),
-  mTestGo:()=>{ const o={fix:$('#tFix').checked,rsa:$('#tRsa').checked,max:$('#tMax').checked}; if(!o.fix&&!o.rsa&&!o.max){ toast('Выберите хотя бы один тест'); return; } mStartRun('T',o); },
-  mPause:()=>{ const r=MITO.run; if(!r||r.done) return; const now=Date.now(); r.paused=r.tr?(r.tr.k==='wait'?0:Math.max(0,r.tr.end-now)):Math.max(0,r.t1-now); persist(); render(); },
-  mResume:()=>{ const r=MITO.run; if(!r) return; const now=Date.now(); if(r.tr){ if(r.tr.k==='wait') r.tr.start=now; else r.tr.end=now+r.paused; } else r.t1=now+r.paused; r.paused=null; r.lastTick=null; persist(); render(); },
-  mSkip:()=>{ const r=MITO.run; if(!r||r.done) return; r.paused=null; if(r.tr){ if(r.tr.k==='wait') r.waitAcc=Math.round((Date.now()-r.tr.start)/1000); mEnter(r.idx+1); return; } const s=mStep(); if(s&&(s.ph==='work'||s.ph==='steady')) mEndStep(); else mEnter(r.idx+1); },
+  mTestGo:()=>{
+    const p=mp(), gym=gymOf(S.gymId), kind=$('input[name="mTestKind"]:checked')?.value;
+    if(!kind) return;
+    const bike=$('#tBike').value.trim();
+    if(!bike){ toast('Укажите название аэробайка'); return; }
+    const metric=kind==='rsa'?$('#tMetric').value:null;
+    if(kind==='rsa'&&!Object.hasOwn(M_POWER_TYPES,metric)){ toast('Выберите вид мощности для всех восьми спринтов'); return; }
+    p.testBike=bike; saveState();
+    mStartRun('T',{kind,bike,metric,targetHr:kind==='fix'?mFixedTestTarget(p,bike,gym.id):null});
+  },
+  mPause:()=>{ const r=MITO.run; if(!r||r.done||r.tr?.k==='stop') return; mPauseClock(r); persist(); render(); },
+  mResume:()=>{ const r=MITO.run; if(!r||r.tr?.k==='stop'||r.paused==null) return; const now=Date.now(); if(r.tr){ if(r.tr.k==='wait') r.tr.start=now; else r.tr.end=now+r.paused; } else r.t1=now+r.paused; r.paused=null; r.lastTick=null; persist(); render(); },
+  mHrResume:()=>{
+    const r=MITO.run;
+    if(!mMayResumeHr(r)) return;
+    r.waitAcc+=Math.round((Date.now()-r.tr.start)/1000);
+    mEnter(r.idx+1); saveActive(true);
+  },
+  mSkip:()=>{
+    const r=MITO.run; if(!r||r.done||r.tr?.k==='stop') return;
+    r.paused=null;
+    if(r.tr){
+      const now=Date.now();
+      if(mHoldForHighHr(r,now)) return;
+      if(r.tr.k==='wait') r.waitAcc=Math.round((now-r.tr.start)/1000);
+      mEnter(r.idx+1); return;
+    }
+    mEndStep(true);
+  },
   mMute:()=>{ MITO.run.muted=!MITO.run.muted; persist(); render(); },
-  mW:el=>{ const r=MITO.run, ls=[...r.recs].reverse().find(s=>s.endT); if(!ls) return; const prev=[...r.recs].reverse().find(s=>s.w!=null); ls.w=Math.max(0,ls.w!=null?ls.w+(+el.dataset.d):(prev?prev.w:400)); persist(); render(); },
   mBurn:()=>{ const r=MITO.run, ls=[...r.recs].reverse().find(s=>s.endT); if(ls){ ls.burn=!ls.burn; persist(); render(); } },
   mEndSeries:()=>mEndSeries(),
-  mAdvRep:el=>{ const p=mp(), x=SESS.find(y=>y.id===el.dataset.id); p.week=+el.dataset.w; p.doneA=0; p.doneB=0; if(x){ x.advice='repeat'; saveSession(x); } saveState(); toast('Неделя '+el.dataset.w+' — повтор'); render(); },
-  mAdvKeep:el=>{ const x=SESS.find(y=>y.id===el.dataset.id); if(x){ x.advice='keep'; saveSession(x); } render(); },
-  mSetMax:()=>{ const r=MITO.run, p=S.mito.profiles.find(x=>x.id===r.pid); if(p&&r.res.maxHr){ p.hrMax=r.res.maxHr; saveState(); toast('ЧСС макс. обновлена: '+r.res.maxHr); render(); } },
   mFinish:()=>mFinishSheet(),
   mSave:el=>mSave(el.dataset.c==='1'),
   mDiscard:()=>{ closeSheet(); confirmSheet('Не сохранять тренировку?','Пульс и подходы этой тренировки будут удалены.','Не сохранять',()=>{ MITO.run=null; flush(); if(!ACT) wakeOff(); render(); },true); },
   mMode:el=>{ const p=S.mito.profiles.find(x=>x.id===el.dataset.p); p.mode=el.dataset.k; saveState(); render(); },
   mN:el=>{ const p=S.mito.profiles.find(x=>x.id===el.dataset.p), k=el.dataset.k; p[k]=Math.max(k==='nA'?1:0,Math.min(4,p[k]+(+el.dataset.d))); saveState(); render(); },
   mDelProf:el=>{ const id=el.dataset.p, p=S.mito.profiles.find(x=>x.id===id); confirmSheet('Удалить профиль?',`Профиль «${esc(p.name)}» и его настройки будут удалены. Сохранённые тренировки останутся в истории.`,'Удалить',()=>{ S.mito.profiles=S.mito.profiles.filter(x=>x.id!==id); if(S.mito.active===id) S.mito.active=S.mito.profiles[0].id; saveState(); back(); },true); },
-  mplAdd:el=>{ const p=S.mito.profiles.find(x=>x.id===el.dataset.p); const l=p.plan[p.plan.length-1]||defPlan(p.age)[0]; p.plan.push({...clone(l),deload:false,tests:false}); saveState(); render(); },
+  mplAdd:el=>{ const p=S.mito.profiles.find(x=>x.id===el.dataset.p); const l=p.plan[p.plan.length-1]||defPlan()[0]; p.plan.push({...clone(l),deload:false,tests:false}); saveState(); render(); },
   mplDel:el=>{ const p=S.mito.profiles.find(x=>x.id===el.dataset.p); if(p.plan.length<=1){ toast('Нужна хотя бы одна неделя'); return; } p.plan.splice(+el.dataset.i,1); p.week=Math.min(p.week,p.plan.length+1); saveState(); render(); },
   mplB:el=>{ const p=S.mito.profiles.find(x=>x.id===el.dataset.p); p.plan[+el.dataset.i].b.type=el.dataset.k; saveState(); render(); },
-  mPlanAge:el=>{ const p=S.mito.profiles.find(x=>x.id===el.dataset.p); confirmSheet('Пересобрать таблицу?',`Таблица будет заменена исходными 8 неделями протокола для возраста ${p.age} (отдых ${p.age>=45?'75 и 90':'60 и 75'} с). Ваши правки в таблице пропадут.`,'Пересобрать',()=>{ p.plan=defPlan(p.age); p.week=Math.min(p.week,p.plan.length+1); saveState(); render(); }); },
+  mPlanReset:el=>{ const p=S.mito.profiles.find(x=>x.id===el.dataset.p); confirmSheet('Восстановить базовый план?','Пользовательская таблица будет заменена базовыми 8 неделями. Записи тренировок сохранятся.','Восстановить',()=>{ p.plan=defPlan(); p.week=Math.min(p.week,p.plan.length+1); saveState(); render(); }); },
   cSet:el=>{ UI.calc.w=+el.dataset.w; render(); },
   setOpt:el=>{ S.settings[el.dataset.k]=el.dataset.v; if(el.dataset.k==='theme') applyTheme(); saveState(); render(); if(el.dataset.k==='signal'){ audio(); signal('end'); } },
   setNum:el=>{ const k=el.dataset.k, st=S.settings; st[k]=Math.min(+el.dataset.max,Math.max(+el.dataset.min,(+st[k]||0)+(+el.dataset.d))); saveState(); render(); },
@@ -1703,9 +1829,10 @@ const F={
     const lim={'a.series':[1,8],'a.sets':[1,20],'a.work':[4,30],'a.rest':[20,300],'b.min':[10,120],'b.reps':[1,8],'b.work':[1,10],'b.rest':[1,10]}[el.dataset.k];
     if(v!=null&&v>=lim[0]&&v<=lim[1]) w[g][k]=Math.round(v); saveState(); render(); },
   mplc:el=>{ const p=S.mito.profiles.find(x=>x.id===el.dataset.p); p.plan[+el.dataset.i][el.dataset.k]=el.checked; saveState(); },
-  mWin:el=>{ const r=MITO.run, ls=r&&[...r.recs].reverse().find(s=>s.endT); if(!ls) return; const v=num(el.value); ls.w=v!=null&&v>=0?Math.round(v):null; persist(); render(); },
-  mWi:el=>{ const r=MITO.run, x=r&&r.recs[+el.dataset.i]; if(!x) return; const v=num(el.value); x.w=v!=null&&v>=0?Math.round(v):null; persist(); },
-  mRes:el=>{ const r=MITO.run; if(!r) return; const v=num(el.value); r.res[el.dataset.k]=v!=null&&v>=0?Math.round(v):null; persist(); },
+  mTestKind:el=>{ $('#tPower').hidden=el.value!=='rsa'; },
+  mWin:el=>{ const r=MITO.run, ls=r?.recs[+el.dataset.i]; if(!ls) return; const v=num(el.value); ls.w=Number.isFinite(v)&&v>0?Math.round(v):null; persist(); if(ls.test==='rsa'){ const summary=$('#mRsaSummary'); if(summary) summary.innerHTML=mRsaSummary(r); } else render(); },
+  mWi:el=>{ const r=MITO.run, x=r&&r.recs[+el.dataset.i]; if(!x) return; const v=num(el.value); x.w=Number.isFinite(v)&&v>0?Math.round(v):null; persist(); const summary=$('#mRsaSummary'); if(summary) summary.innerHTML=mRsaSummary(r); },
+  mRes:el=>{ const r=MITO.run; if(!r) return; const v=num(el.value); r.res[el.dataset.k]=Number.isFinite(v)&&v>0?Math.round(v):null; persist(); },
   cM:el=>{ UI.calc.m=+el.value; render(); },
   gDbF:el=>{ const g=S.gyms.find(x=>x.id===UI.id); g.db.fixed=el.value; saveState(); render(); },
   cGym:el=>{ const c=UI.calc; c.gymId=el.value; c.bar=0; const g=gymOf(c.gymId), mi=(g.machines||[]).findIndex(m=>m.type==='plate'); if(c.kind==='m'){ if(mi<0) c.kind='bar'; else c.m=mi; } render(); },
@@ -1754,7 +1881,7 @@ $('#importFile').addEventListener('change',ev=>{ const f=ev.target.files[0]; ev.
 (async function boot(){
   IDB=await idbOpen();
   let loaded=false;
-  if(IDB){ const st=await idbGet('S'); if(st){ S=migrate(st); SESS=(await idbGet('SESS'))||[]; ACT=(await idbGet('ACT'))||null; { const cd=(await idbGet('CARDIO'))||null; if(cd&&cd.start){ CAR.rec=cd; } else if(cd){ CAR.rec=cd.rec||null; CAR.tm=cd.tm||null; } } { const mr=(await idbGet('MITO'))||null; MITO.run=mr&&mr.v===2?mr:null; const r=MITO.run; if(r&&!r.done&&r.paused==null) r.paused=r.tr?(r.tr.k==='wait'?0:Math.max(0,r.tr.end-Date.now())):Math.max(0,r.t1-Date.now()); } loaded=true; } }
+  if(IDB){ const st=await idbGet('S'); if(st){ S=migrate(st); SESS=(await idbGet('SESS'))||[]; ACT=(await idbGet('ACT'))||null; { const cd=(await idbGet('CARDIO'))||null; if(cd&&cd.start){ CAR.rec=cd; } else if(cd){ CAR.rec=cd.rec||null; CAR.tm=cd.tm||null; } } { const mr=(await idbGet('MITO'))||null; MITO.run=mr&&mr.v===2?mr:null; const r=MITO.run; if(r&&!r.done&&r.paused==null) mPauseClock(r); } loaded=true; } }
   if(!loaded){ const L=lsGet(); if(L&&L.S){ S=migrate(L.S); SESS=L.SESS||[]; ACT=L.ACT||null; } flush(); }
   if(ACT) ACT.entries.forEach(e=>workSets(e).forEach(s=>{ if(!s.done) setReps(s,s.r); }));
   applyTheme(); render(); setInterval(tick,250);
